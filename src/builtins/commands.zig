@@ -45,10 +45,11 @@ const login_providers = inCatalogOrder(&.{
     .{ .usage = "google", .description = "Sign in with Google (AI Ultra), or paste a Gemini API key with --api-key", .options = &google_login_options },
     .{ .usage = "codex", .description = "ChatGPT subscription" },
     .{ .usage = "grok", .description = "Grok subscription" },
+    .{ .usage = "freeai", .description = "Free.ai API key" },
 });
 
 const login_option_docs = [_]command_specs.OptionDoc{
-    .{ .flag = "--api-key", .description = "Paste an AI Gateway or Gemini API key instead of signing in through the browser" },
+    .{ .flag = "--api-key", .description = "Paste an API key with vercel, google, or freeai" },
 };
 
 const google_login_options = [_]command_specs.OptionDoc{
@@ -64,6 +65,7 @@ const logout_providers = inCatalogOrder(&.{
     .{ .usage = "google", .description = "Google AI Ultra plan or Gemini API key", .options = &google_logout_option_docs },
     .{ .usage = "codex", .description = "ChatGPT subscription" },
     .{ .usage = "grok", .description = "Grok subscription" },
+    .{ .usage = "freeai", .description = "Free.ai API key" },
 });
 
 /// The most sessions one page of `fx sessions` returns. Its help, its parser,

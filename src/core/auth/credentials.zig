@@ -4,6 +4,7 @@ const builtin = @import("builtin");
 const chatgpt_oauth = @import("chatgpt_oauth.zig");
 const chatgpt_session = @import("chatgpt_session.zig");
 const gemini_api_key = @import("gemini_api_key.zig");
+const freeai_api_key = @import("freeai_api_key.zig");
 const google_oauth = @import("google_oauth.zig");
 const google_session = @import("google_session.zig");
 const grok_oauth = @import("grok_oauth.zig");
@@ -71,6 +72,7 @@ pub const CatalogAuthenticatedSource = enum {
     chatgpt_subscription,
     grok_subscription,
     gemini_api_key,
+    freeai_api_key,
     google_subscription,
 
     fn credentialSource(self: CatalogAuthenticatedSource) Source {
@@ -82,6 +84,7 @@ pub const CatalogAuthenticatedSource = enum {
             .chatgpt_subscription => .chatgpt_subscription,
             .grok_subscription => .grok_subscription,
             .gemini_api_key => .gemini_api_key,
+            .freeai_api_key => .freeai_api_key,
             .google_subscription => .google_subscription,
         };
     }
@@ -133,6 +136,7 @@ pub const CatalogAccess = union(enum) {
                 access.source == .chatgpt_subscription or
                 access.source == .grok_subscription or
                 access.source == .gemini_api_key or
+                access.source == .freeai_api_key or
                 access.source == .google_subscription)
                 null
             else
@@ -246,6 +250,7 @@ pub fn catalogAccessForCredentialAndAccount(
         .chatgpt_subscription => .chatgpt_subscription,
         .grok_subscription => .grok_subscription,
         .gemini_api_key => .gemini_api_key,
+        .freeai_api_key => .freeai_api_key,
         .google_subscription => .google_subscription,
         .host_managed => unreachable,
         .configured => return .{ .public_only = .no_credential },
@@ -264,6 +269,7 @@ pub fn catalogAccessForCredentialAndAccount(
             .team_context = if (authenticated_source == .chatgpt_subscription or
                 authenticated_source == .grok_subscription or
                 authenticated_source == .gemini_api_key or
+                authenticated_source == .freeai_api_key or
                 authenticated_source == .google_subscription)
                 null
             else
@@ -316,6 +322,8 @@ pub const missing_chatgpt_credential_message = "fx needs a Codex subscription lo
 pub const missing_chatgpt_interactive_credential_message = "Codex needs a subscription login. Run /login, open Connections, then choose Codex subscription.";
 pub const missing_grok_credential_message = "fx needs a Grok subscription login for this model. Run fx login grok.";
 pub const missing_grok_interactive_credential_message = "Grok needs a subscription login. Run /login, open Connections, then choose Grok subscription.";
+pub const missing_freeai_credential_message = "Free.ai needs an API key. Run fx login freeai or set " ++ freeai_api_key.env_name ++ ".";
+pub const missing_freeai_interactive_credential_message = "Free.ai needs an API key. Choose Free.ai in /login or set " ++ freeai_api_key.env_name ++ ".";
 pub const missing_google_credential_message = "fx needs a Google login or Gemini API key for this model. Run fx login google, fx login google --api-key, or set GEMINI_API_KEY.";
 pub const google_sign_in_required_message = "Sign in with Google again: run fx login google.";
 pub const google_session_damaged_message = "Your saved Google sign-in is damaged. Run fx login google to sign in again.";
@@ -512,11 +520,11 @@ pub fn effectivePreferred(provider: model_provider.ProviderId, preferred: ?Sourc
     const source = preferred orelse return null;
     return switch (provider) {
         .gateway => switch (source) {
-            .chatgpt_subscription, .grok_subscription, .gemini_api_key, .google_subscription => null,
+            .chatgpt_subscription, .grok_subscription, .gemini_api_key, .freeai_api_key, .google_subscription => null,
             else => source,
         },
         .google => if (model_provider.authorizesCredential(.google, source) and source != .host_managed) source else null,
-        .codex, .grok, .configured => null,
+        .codex, .grok, .freeai, .configured => null,
     };
 }
 
@@ -582,6 +590,7 @@ fn missingExplicitResolution(source: Source) Resolution {
         .chatgpt_subscription,
         .grok_subscription,
         .gemini_api_key,
+        .freeai_api_key,
         .google_subscription,
         .host_managed,
         .configured,
@@ -598,6 +607,7 @@ fn unavailableExplicitResolution(source: Source, err: anyerror) Resolution {
         .chatgpt_subscription,
         .grok_subscription,
         .gemini_api_key,
+        .freeai_api_key,
         .google_subscription,
         .host_managed,
         .configured,
@@ -649,6 +659,7 @@ fn loadPreferredSource(
         .ai_gateway_api_key,
         .stored_key,
         .gemini_api_key,
+        .freeai_api_key,
         .host_managed,
         .configured,
         => loadSource(alloc, transport, secret_store, source),
@@ -669,6 +680,7 @@ pub fn loadSource(
         .chatgpt_subscription => loadChatGptCredential(alloc, transport, .if_needed),
         .grok_subscription => loadGrokCredential(alloc, transport, .if_needed),
         .gemini_api_key => loadGeminiApiKeyCredential(alloc),
+        .freeai_api_key => loadFreeaiApiKeyCredential(alloc),
         .google_subscription => loadGoogleCredential(alloc, transport, .if_needed),
         .host_managed, .configured => null,
     };
@@ -736,6 +748,21 @@ pub fn sourceExists(
                 },
             };
         },
+        .freeai_api_key => blk: {
+            if (nonEmptyEnvValue(freeai_api_key.env_name) != null) break :blk true;
+            break :blk switch (freeai_api_key.presence()) {
+                .present => true,
+                .missing => false,
+                .unavailable => {
+                    debug_trace.logf(
+                        "auth",
+                        "source probe failed source=freeai_api_key err=StoredKeyUnreadable",
+                        .{},
+                    );
+                    return error.StoredKeyUnreadable;
+                },
+            };
+        },
         .google_subscription => google_oauth.sourceExists(alloc) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => blk: {
@@ -768,6 +795,10 @@ pub fn sourcePresence(
             .present
         else
             gemini_api_key.presence(),
+        .freeai_api_key => if (nonEmptyEnvValue(freeai_api_key.env_name) != null)
+            .present
+        else
+            freeai_api_key.presence(),
         .google_subscription => google_session.presence(),
         .host_managed, .configured => .missing,
     };
@@ -837,6 +868,7 @@ pub fn requireSignInStorage(source: Source) error{CredentialStorageUnavailable}!
         .ai_gateway_api_key,
         .stored_key,
         .gemini_api_key,
+        .freeai_api_key,
         .host_managed,
         .configured,
         => {},
@@ -869,6 +901,15 @@ fn loadGeminiApiKeyCredential(alloc: std.mem.Allocator) !?Credential {
     }
     const value = (try gemini_api_key.load(alloc)) orelse return null;
     return .{ .token = value, .source = .gemini_api_key };
+}
+
+/// `FREEAI_API_KEY` wins over a pasted key, as `GEMINI_API_KEY` does for Google.
+fn loadFreeaiApiKeyCredential(alloc: std.mem.Allocator) !?Credential {
+    if (try loadEnvCredential(alloc, freeai_api_key.env_name, .freeai_api_key)) |env_credential| {
+        return env_credential;
+    }
+    const value = (try freeai_api_key.load(alloc)) orelse return null;
+    return .{ .token = value, .source = .freeai_api_key };
 }
 
 fn loadChatGptCredential(
@@ -984,7 +1025,7 @@ pub fn loadStoredSource(alloc: std.mem.Allocator, source: Source) !?Credential {
         .chatgpt_subscription => loadStoredChatGptCredential(alloc),
         .grok_subscription => loadStoredGrokCredential(alloc),
         .google_subscription => loadStoredGoogleCredential(alloc),
-        .vercel_oidc_token, .ai_gateway_api_key, .stored_key, .gemini_api_key, .host_managed, .configured => null,
+        .vercel_oidc_token, .ai_gateway_api_key, .stored_key, .gemini_api_key, .freeai_api_key, .host_managed, .configured => null,
     };
 }
 
@@ -1318,6 +1359,7 @@ pub fn sourceLabel(source: Source) []const u8 {
         .chatgpt_subscription => "Codex subscription",
         .grok_subscription => "Grok subscription",
         .gemini_api_key => "Gemini API key",
+        .freeai_api_key => "Free.ai API key",
         .google_subscription => "Google AI Ultra plan",
         .host_managed => "host managed",
         .configured => "configured provider",
@@ -1331,6 +1373,7 @@ pub fn sourceRefreshable(source: Source) bool {
         .ai_gateway_api_key,
         .stored_key,
         .gemini_api_key,
+        .freeai_api_key,
         .host_managed,
         .configured,
         => false,

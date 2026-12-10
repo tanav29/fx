@@ -603,7 +603,7 @@ test "gateway automatic reviewer transport is single-attempt" {
 
 test "the gateway reviewer sends nothing with a sign-in AI Gateway does not take" {
     const alloc = std.testing.allocator;
-    for ([_]?types.CredentialSource{ .chatgpt_subscription, .grok_subscription, .gemini_api_key, .google_subscription, .configured, null }) |source| {
+    for ([_]?types.CredentialSource{ .chatgpt_subscription, .grok_subscription, .gemini_api_key, .freeai_api_key, .google_subscription, .configured, null }) |source| {
         var fake = FakeStream{ .outcomes = &.{.valid} };
         const outcome = try reviewGatewayWithStream(alloc, .{
             .credential = "tok_test_other",

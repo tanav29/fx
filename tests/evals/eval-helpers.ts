@@ -575,6 +575,7 @@ function captureFxProcessState(): string {
 /// The credentials fx reads from the environment.
 export const CREDENTIAL_ENV_KEYS = [
   "AI_GATEWAY_API_KEY",
+  "FREEAI_API_KEY",
   "VERCEL_OIDC_TOKEN",
   "VERCEL_TOKEN",
 ] as const;

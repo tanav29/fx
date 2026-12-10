@@ -612,6 +612,7 @@ pub fn Runtime(comptime App: type) type {
                 switch (target) {
                     .gateway => app.auth.openApiKeyPickerInline(app.alloc),
                     .google => app.auth.openGoogleApiKeyPickerInline(app.alloc),
+                    .freeai => unreachable,
                 }
             }
             app.shell.render_requests.request(.footer);

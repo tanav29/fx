@@ -43,6 +43,7 @@ pub const LogoutFacts = struct {
 
 pub fn decideLogoutProvider(facts: LogoutFacts) model_provider.ProviderId {
     if (facts.requested) |provider| return provider;
+    if (facts.selected == .freeai or facts.active_source == .freeai_api_key) return .freeai;
     if (facts.selected == .grok or facts.active_source == .grok_subscription) return .grok;
     if (facts.selected == .codex or facts.active_source == .chatgpt_subscription) return .codex;
     if (facts.selected == .google or facts.active_source == .gemini_api_key or facts.active_source == .google_subscription) return .google;
@@ -74,7 +75,7 @@ pub fn logoutFallbackProviders(facts: LogoutFacts) [2]?model_provider.ProviderId
     if (!removed.eql(facts.selected) or removed == .gateway) return candidates;
 
     var count: usize = 0;
-    for ([_]model_provider.ProviderId{ .gateway, .codex, .grok, .google }) |provider| {
+    for ([_]model_provider.ProviderId{ .gateway, .codex, .grok, .google, .freeai }) |provider| {
         if (count >= candidates.len) break;
         if (provider.eql(removed)) continue;
         const available = switch (provider) {
@@ -86,6 +87,7 @@ pub fn logoutFallbackProviders(facts: LogoutFacts) [2]?model_provider.ProviderId
             .grok => facts.available_sources.contains(.grok_subscription),
             .google => facts.available_sources.contains(.gemini_api_key) or
                 facts.available_sources.contains(.google_subscription),
+            .freeai => facts.available_sources.contains(.freeai_api_key),
             .configured => false,
         };
         if (!available) continue;
@@ -179,7 +181,7 @@ pub fn signInCompletion(
 ) SignInCompletionAction {
     return switch (provider) {
         .gateway => .vercel,
-        .configured => .{ .switch_provider = provider },
+        .freeai, .configured => .{ .switch_provider = provider },
         .codex => if (provider_routing_supported)
             .{ .switch_provider = .codex }
         else

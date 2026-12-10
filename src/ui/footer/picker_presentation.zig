@@ -90,7 +90,7 @@ fn setupChoiceLabel(view: auth_runtime.PickerView, choice: auth_runtime.Choice) 
                 .switch_provider => "Model provider",
                 .change_team => "Vercel team",
                 .switch_credential => "Credential source",
-                .login, .chatgpt_login, .grok_login, .google_login, .gemini_api_key, .setup, .automatic => "",
+                .login, .chatgpt_login, .grok_login, .google_login, .gemini_api_key, .freeai_api_key, .setup, .automatic => "",
             },
             .provider, .source, .team => "",
         },
@@ -101,6 +101,7 @@ fn setupChoiceLabel(view: auth_runtime.PickerView, choice: auth_runtime.Choice) 
                 .grok_login => "Grok subscription",
                 .google_login => view.googlePlanLabel(),
                 .gemini_api_key => "Gemini API key",
+                .freeai_api_key => credentials.sourceLabel(.freeai_api_key),
                 .setup => "AI Gateway API key",
                 .connections, .change_team, .switch_credential, .switch_provider, .automatic => "",
             },
@@ -122,7 +123,7 @@ fn setupChoiceValue(view: auth_runtime.PickerView, choice: auth_runtime.Choice) 
                     view.activeSourceLabel()
                 else
                     "not connected",
-                .login, .chatgpt_login, .grok_login, .google_login, .gemini_api_key, .setup, .automatic => "",
+                .login, .chatgpt_login, .grok_login, .google_login, .gemini_api_key, .freeai_api_key, .setup, .automatic => "",
             },
             .provider, .source, .team => "",
         },
@@ -133,6 +134,7 @@ fn setupChoiceValue(view: auth_runtime.PickerView, choice: auth_runtime.Choice) 
                 .grok_login => if (view.available_sources.contains(.grok_subscription)) "connected" else "not connected",
                 .google_login => if (view.available_sources.contains(.google_subscription)) "connected" else "not connected",
                 .gemini_api_key => if (view.available_sources.contains(.gemini_api_key)) "connected" else "not connected",
+                .freeai_api_key => if (view.available_sources.contains(.freeai_api_key)) "connected" else "not connected",
                 .setup => if (view.available_sources.contains(.stored_key))
                     "stored"
                 else if (view.available_sources.contains(.ai_gateway_api_key))
@@ -703,10 +705,11 @@ fn composeApiKeyPickerRow(
         0 => try row_text.appendClipped(
             alloc,
             &row,
-            if (view.api_key_target == .google)
-                "   Paste your Gemini API key"
-            else
-                "   Paste your AI Gateway API key",
+            switch (view.api_key_target) {
+                .gateway => "   Paste your AI Gateway API key",
+                .google => "   Paste your Gemini API key",
+                .freeai => "   Paste your Free.ai API key",
+            },
             width,
         ),
         1 => {

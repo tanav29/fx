@@ -471,6 +471,7 @@ pub fn loginCommand(provider: model_provider.ProviderId) []const u8 {
         .codex => "fx login codex",
         .grok => "fx login grok",
         .google => "set GEMINI_API_KEY",
+        .freeai => "fx login freeai",
         .configured => profile_paths.displayText("check the connection's auth in ~/.fx/settings.json or its mod"),
     };
 }

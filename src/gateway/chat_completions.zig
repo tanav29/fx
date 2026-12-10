@@ -69,7 +69,8 @@ fn definition_at(raw: ?*anyopaque) *const definitions.Definition {
 
 fn bound_identity(definition: *const definitions.Definition) model_provider.ProviderId {
     var identity = model_provider.parse(definition.id).?;
-    identity.configured.binding = definition.binding_identity();
+    // Only a custom connection carries a binding; fx's own providers do not.
+    if (identity == .configured) identity.configured.binding = definition.binding_identity();
     return identity;
 }
 

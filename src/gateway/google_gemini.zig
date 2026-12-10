@@ -268,6 +268,7 @@ pub fn routeForCredential(source: ?types.CredentialSource) ?Route {
         .stored_key,
         .chatgpt_subscription,
         .grok_subscription,
+        .freeai_api_key,
         .configured,
         => null,
     };
@@ -1939,6 +1940,7 @@ test "Google Gemini routeForCredential maps only valid Google sources and fails 
         .stored_key,
         .chatgpt_subscription,
         .grok_subscription,
+        .freeai_api_key,
         .configured,
     }) |source| {
         try std.testing.expectEqual(@as(?Route, null), routeForCredential(source));

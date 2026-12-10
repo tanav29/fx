@@ -4,6 +4,7 @@ const api_key_validator = @import("api_key_validator.zig");
 const auth_transition = @import("auth_transition.zig");
 const credentials = @import("credentials.zig");
 const chatgpt_oauth = @import("chatgpt_oauth.zig");
+const freeai_api_key = @import("freeai_api_key.zig");
 const gemini_api_key = @import("gemini_api_key.zig");
 const google_oauth = @import("google_oauth.zig");
 const grok_oauth = @import("grok_oauth.zig");
@@ -61,6 +62,7 @@ const credential_source_order = [_]credentials.Source{
     .grok_subscription,
     .google_subscription,
     .gemini_api_key,
+    .freeai_api_key,
 };
 
 fn isGatewayCredentialSource(source: credentials.Source) bool {
@@ -860,6 +862,15 @@ test "a cancelled credential load is never a failure in prepareResolvedCredentia
 pub const ApiKeyTarget = enum {
     gateway,
     google,
+    freeai,
+
+    fn action(self: ApiKeyTarget) AcquisitionAction {
+        return switch (self) {
+            .gateway => .setup,
+            .google => .gemini_api_key,
+            .freeai => .freeai_api_key,
+        };
+    }
 };
 
 pub const AcquisitionAction = enum {
@@ -869,6 +880,7 @@ pub const AcquisitionAction = enum {
     grok_login,
     google_login,
     gemini_api_key,
+    freeai_api_key,
     setup,
     change_team,
     switch_credential,
@@ -905,6 +917,9 @@ pub const ApiKeySaveResult = union(enum) {
     store_failed,
     reload_failed,
     gemini_saved: SavedApiKey,
+    freeai_saved: SavedApiKey,
+    freeai_store_failed,
+    freeai_reload_failed,
     gemini_store_failed,
     gemini_reload_failed,
 };
@@ -931,10 +946,13 @@ pub const ApiKeySaveOutcome = union(enum) {
     gemini_store_failed,
     gemini_reload_failed,
     gemini_loaded: credentials.Credential,
+    freeai_loaded: credentials.Credential,
+    freeai_store_failed,
+    freeai_reload_failed,
 
     pub fn deinit(self: *ApiKeySaveOutcome, alloc: Allocator) void {
         switch (self.*) {
-            .loaded, .gemini_loaded => |*credential| credential.deinit(alloc),
+            .loaded, .gemini_loaded, .freeai_loaded => |*credential| credential.deinit(alloc),
             else => {},
         }
         self.* = .reload_failed;
@@ -947,6 +965,7 @@ const ApiKeySaveDeps = struct {
     validator: api_key_validator.Provider = api_key_validator.unavailable_provider,
     store: StoredKeyStoreFn = storeUnavailableSecret,
     store_gemini: StoredKeyStoreFn = storeGeminiSecret,
+    store_freeai: StoredKeyStoreFn = storeFreeaiSecret,
     loader: CredentialLoaderFn = loadCredentialSource,
 };
 
@@ -992,6 +1011,22 @@ fn performApiKeySave(alloc: Allocator, key: []const u8, deps: ApiKeySaveDeps) Ap
                 return .gemini_reload_failed;
             }
             return .{ .gemini_loaded = credential };
+        },
+        .freeai => {
+            deps.store_freeai(deps.ctx, alloc, key) catch |err| {
+                debug_trace.logf("auth", "freeai api key save failed step=store err={t}", .{err});
+                return .freeai_store_failed;
+            };
+            const loaded = deps.loader(deps.ctx, alloc, .freeai_api_key) catch |err| {
+                debug_trace.logf("auth", "freeai api key save failed step=reload err={t}", .{err});
+                return .freeai_reload_failed;
+            };
+            var credential = loaded orelse return .freeai_reload_failed;
+            if (credential.source != .freeai_api_key) {
+                credential.deinit(alloc);
+                return .freeai_reload_failed;
+            }
+            return .{ .freeai_loaded = credential };
         },
     }
 }
@@ -2551,7 +2586,8 @@ pub const PickerView = struct {
                 .chatgpt_login => "Sign in with Codex",
                 .grok_login => "Sign in with Grok",
                 .google_login => self.googlePlanLabel(),
-                .gemini_api_key => "Gemini API key",
+                .gemini_api_key => credentials.sourceLabel(.gemini_api_key),
+                .freeai_api_key => credentials.sourceLabel(.freeai_api_key),
                 .setup => if (self.include_skip) "Add an API key" else "API key",
                 .change_team => "Change team",
                 .switch_credential => "Switch credential",
@@ -2573,6 +2609,7 @@ pub const PickerView = struct {
                 .grok_login => if (self.available_sources.contains(.grok_subscription)) "connected" else "",
                 .google_login => if (self.available_sources.contains(.google_subscription)) "connected" else "",
                 .gemini_api_key => if (self.available_sources.contains(.gemini_api_key)) "connected" else "",
+                .freeai_api_key => if (self.available_sources.contains(.freeai_api_key)) "connected" else "",
                 .setup, .switch_credential, .switch_provider => "",
                 .automatic => "use the first available source",
                 .change_team => if (self.team_list_loading)
@@ -2599,7 +2636,7 @@ pub const PickerView = struct {
                 (action != .chatgpt_login or !host_target.is_wasm) and
                 (action != .grok_login or !host_target.is_wasm) and
                 (action != .google_login or !host_target.is_wasm) and
-                (action != .gemini_api_key or !host_target.is_wasm),
+                ((action != .gemini_api_key and action != .freeai_api_key) or !host_target.is_wasm),
             .provider, .source, .team => true,
         };
     }
@@ -2620,6 +2657,7 @@ fn connectionActions(id: model_provider.ProviderId) []const AcquisitionAction {
     return switch (id) {
         .gateway => &.{.login},
         .google => &.{ .google_login, .gemini_api_key },
+        .freeai => &.{.freeai_api_key},
         .codex => &.{.chatgpt_login},
         .grok => &.{.grok_login},
         .configured => &.{},
@@ -2694,6 +2732,7 @@ pub const StatusSnapshot = struct {
     chatgpt_connected: bool = false,
     grok_connected: bool = false,
     google_connected: bool = false,
+    freeai_connected: bool = false,
     /// The active credential is past its refresh deadline. Distinct from `refreshable`,
     /// which answers whether this source type can refresh at all.
     expired: bool = false,
@@ -2765,6 +2804,10 @@ pub const StatusSnapshot = struct {
             .grok_subscription => switch (surface) {
                 .cli => credentials.missing_grok_credential_message,
                 .interactive => credentials.missing_grok_interactive_credential_message,
+            },
+            .freeai_api_key => switch (surface) {
+                .cli => credentials.missing_freeai_credential_message,
+                .interactive => credentials.missing_freeai_interactive_credential_message,
             },
             .gemini_api_key => "Gemini API key is unavailable. Set GEMINI_API_KEY; no other credential was selected.",
             .google_subscription => "Google AI Ultra plan is not signed in; no other credential was selected.",
@@ -2848,6 +2891,10 @@ pub fn loadStatusSnapshotForProvider(
         else => false,
     };
     const google_connected = google_plan_connected or google_key_connected;
+    const freeai_connected = credentials.sourceExists(alloc, secret_store, .freeai_api_key) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => false,
+    };
     // Resolves in `.stored` mode: a diagnostic must not refresh, because refreshing
     // rewrites the session file and performs network I/O. It reports the expired state
     // instead of repairing it.
@@ -2880,9 +2927,10 @@ pub fn loadStatusSnapshotForProvider(
         resolved_source != .chatgpt_subscription and
         resolved_source != .grok_subscription and
         resolved_source != .gemini_api_key and
+        resolved_source != .freeai_api_key and
         resolved_source != .google_subscription and
         resolved_source != .configured;
-    const gateway_probe_required = (provider != null and (provider.? == .codex or provider.? == .grok or provider.? == .google)) or
+    const gateway_probe_required = (provider != null and (provider.? == .codex or provider.? == .grok or provider.? == .google or provider.? == .freeai)) or
         resolved_source == .chatgpt_subscription or resolved_source == .grok_subscription or resolved_source == .gemini_api_key or resolved_source == .google_subscription;
     if (gateway_probe_required) {
         for ([_]credentials.Source{ .vercel_oidc_token, .ai_gateway_api_key, .fx_login, .stored_key }) |source| {
@@ -2910,6 +2958,7 @@ pub fn loadStatusSnapshotForProvider(
             .chatgpt_connected = chatgpt_connected,
             .grok_connected = grok_connected,
             .google_connected = google_connected,
+            .freeai_connected = freeai_connected,
             .expired = expired,
         };
     }
@@ -2922,6 +2971,7 @@ pub fn loadStatusSnapshotForProvider(
         .chatgpt_connected = chatgpt_connected,
         .grok_connected = grok_connected,
         .google_connected = google_connected,
+        .freeai_connected = freeai_connected,
     };
 }
 
@@ -3354,6 +3404,7 @@ pub const Runtime = struct {
             self.source_inventory.contains(.stored_key);
         const chatgpt_connected = self.source_inventory.contains(.chatgpt_subscription);
         const grok_connected = self.source_inventory.contains(.grok_subscription);
+        const freeai_connected = self.source_inventory.contains(.freeai_api_key);
         const google_connected = self.source_inventory.contains(.google_subscription) or
             self.source_inventory.contains(.gemini_api_key);
         const credential = self.selected_credential orelse return .{
@@ -3368,6 +3419,7 @@ pub const Runtime = struct {
             .chatgpt_connected = chatgpt_connected,
             .grok_connected = grok_connected,
             .google_connected = google_connected,
+            .freeai_connected = freeai_connected,
         };
         return .{
             .active_source = credential.source,
@@ -3376,6 +3428,7 @@ pub const Runtime = struct {
             .chatgpt_connected = chatgpt_connected,
             .grok_connected = grok_connected,
             .google_connected = google_connected,
+            .freeai_connected = freeai_connected,
             .expired = credential.needsRefreshAt(now_ms),
         };
     }
@@ -3740,7 +3793,9 @@ pub const Runtime = struct {
             .api_key_mask_count = self.apiKeyMaskCount(),
             .api_key_inline = self.api_key_inline,
             .api_key_target = self.api_key_target,
-            .api_key_backend_label = if (self.api_key_target == .google)
+            .api_key_backend_label = if (self.api_key_target == .freeai)
+                freeai_api_key.backendLabel()
+            else if (self.api_key_target == .google)
                 gemini_api_key.backendLabel()
             else
                 credentials.storedKeyBackendLabel(),
@@ -3870,6 +3925,10 @@ pub const Runtime = struct {
 
     pub fn openGoogleApiKeyPicker(self: *Self, alloc: Allocator) void {
         self.openApiKeyPickerWithOptions(alloc, false, false, .google);
+    }
+
+    pub fn openFreeaiApiKeyPicker(self: *Self, alloc: Allocator, returns_to_root: bool) void {
+        self.openApiKeyPickerWithOptions(alloc, returns_to_root, false, .freeai);
     }
 
     pub fn openGoogleApiKeyPickerFromRoot(self: *Self, alloc: Allocator) void {
@@ -4188,7 +4247,7 @@ pub const Runtime = struct {
 
         const returns_to_root = self.api_key_returns_to_root;
         const target = deps.target;
-        const action: AcquisitionAction = if (target == .google) .gemini_api_key else .setup;
+        const action = target.action();
         self.exitApiKeyStage(alloc, .saved);
         if (returns_to_root) self.activatePicker() else self.picker_active = false;
         if (!returns_to_root or self.picker_include_skip) {
@@ -4219,6 +4278,16 @@ pub const Runtime = struct {
             .reload_failed => .reload_failed,
             .gemini_store_failed => .gemini_store_failed,
             .gemini_reload_failed => .gemini_reload_failed,
+            .freeai_store_failed => .freeai_store_failed,
+            .freeai_reload_failed => .freeai_reload_failed,
+            .freeai_loaded => |*credential| blk: {
+                defer credential.deinit(alloc);
+                self.source_inventory.insert(.freeai_api_key);
+                break :blk .{ .freeai_saved = .{
+                    .changed = self.credentialSource() == .freeai_api_key and self.adoptCredential(alloc, credential),
+                    .switch_generation = switch_generation,
+                } };
+            },
             .loaded => |*credential| blk: {
                 var owned = credential.*;
                 outcome = .reload_failed;
@@ -4285,7 +4354,7 @@ pub const Runtime = struct {
         if (stage == .api_key) {
             const returns_to_root = self.api_key_returns_to_root;
             const target = self.api_key_target;
-            const action: AcquisitionAction = if (target == .google) .gemini_api_key else .setup;
+            const action = target.action();
             self.exitApiKeyStage(alloc, .cancel);
             if (!returns_to_root) {
                 self.picker_active = false;
@@ -4346,7 +4415,7 @@ pub const Runtime = struct {
             .connections => switch (selected) {
                 .action => |action| switch (action) {
                     .login, .chatgpt_login, .grok_login, .google_login => self.closePicker(alloc),
-                    .gemini_api_key, .setup => {},
+                    .gemini_api_key, .freeai_api_key, .setup => {},
                     .connections,
                     .change_team,
                     .switch_credential,
@@ -4374,7 +4443,7 @@ pub const Runtime = struct {
                         self.openSwitchCredentialPicker(alloc);
                         return null;
                     },
-                    .gemini_api_key, .setup => {},
+                    .gemini_api_key, .freeai_api_key, .setup => {},
                     // Only reachable from the switch screen, never the root.
                     .automatic => unreachable,
                     .login, .chatgpt_login, .grok_login, .google_login => self.closePicker(alloc),
@@ -4795,6 +4864,17 @@ pub const Runtime = struct {
         return was_active or was_available;
     }
 
+    pub fn reconcileAfterFreeaiLogout(self: *Self, alloc: Allocator) !bool {
+        const was_active = self.credentialSource() == .freeai_api_key;
+        if (was_active) {
+            if (self.selected_credential) |*credential| credential.deinit(alloc);
+            self.selected_credential = null;
+            self.credential_failure = null;
+        }
+        try self.refreshSourceInventory(alloc);
+        return was_active;
+    }
+
     pub fn reconcileAfterGoogleLogout(self: *Self, alloc: Allocator) !bool {
         const was_available = self.source_inventory.contains(.gemini_api_key) or
             self.source_inventory.contains(.google_subscription);
@@ -4989,6 +5069,10 @@ fn storeRuntimeSecret(raw: ?*anyopaque, alloc: Allocator, value: []const u8) !vo
     return self.secret_store.store(alloc, value);
 }
 
+fn storeFreeaiSecret(_: ?*anyopaque, alloc: Allocator, value: []const u8) anyerror!void {
+    return freeai_api_key.save(alloc, value);
+}
+
 fn storeGeminiSecret(_: ?*anyopaque, alloc: Allocator, value: []const u8) !void {
     return gemini_api_key.save(alloc, value);
 }
@@ -5083,6 +5167,7 @@ fn credentialAuthorityFacts(credential: credentials.Credential) auth_transition.
             .chatgpt_subscription => .codex,
             .grok_subscription => .grok,
             .gemini_api_key, .google_subscription => .google,
+            .freeai_api_key => .freeai,
             else => .gateway,
         },
         .source = credential.source,
@@ -6691,7 +6776,7 @@ test "auth onboarding picker exposes the setup paths" {
 
     const picker = runtime.pickerView();
     try std.testing.expect(picker.include_skip);
-    try std.testing.expectEqual(@as(usize, 6), picker.choiceCount());
+    try std.testing.expectEqual(@as(usize, 7), picker.choiceCount());
     try std.testing.expect((Choice{ .action = .login }).eql(picker.choiceAt(0).?));
     try std.testing.expect((Choice{ .action = .google_login }).eql(picker.choiceAt(1).?));
     try std.testing.expectEqualStrings("Sign in with Google (AI Ultra)", picker.choiceLabel(picker.choiceAt(1).?));
@@ -6699,9 +6784,10 @@ test "auth onboarding picker exposes the setup paths" {
     try std.testing.expectEqualStrings("Gemini API key", picker.choiceLabel(picker.choiceAt(2).?));
     try std.testing.expect((Choice{ .action = .chatgpt_login }).eql(picker.choiceAt(3).?));
     try std.testing.expect((Choice{ .action = .grok_login }).eql(picker.choiceAt(4).?));
-    try std.testing.expect((Choice{ .action = .setup }).eql(picker.choiceAt(5).?));
-    try std.testing.expectEqualStrings("Add an API key", picker.choiceLabel(picker.choiceAt(5).?));
-    try std.testing.expect(picker.choiceAt(6) == null);
+    try std.testing.expect((Choice{ .action = .freeai_api_key }).eql(picker.choiceAt(5).?));
+    try std.testing.expect((Choice{ .action = .setup }).eql(picker.choiceAt(6).?));
+    try std.testing.expectEqualStrings("Add an API key", picker.choiceLabel(picker.choiceAt(6).?));
+    try std.testing.expect(picker.choiceAt(7) == null);
 }
 
 test "setup provider and connections pickers expose Google on native builds" {
@@ -6727,7 +6813,7 @@ test "setup provider and connections pickers expose Google on native builds" {
     runtime.openProviderPicker(alloc, .google);
     const providers = runtime.pickerView();
     try std.testing.expectEqual(PickerStage.provider, providers.stage);
-    try std.testing.expectEqual(@as(usize, 4), providers.choiceCount());
+    try std.testing.expectEqual(@as(usize, 5), providers.choiceCount());
     try std.testing.expect((Choice{ .provider = .google }).eql(providers.choiceAt(1).?));
     try std.testing.expectEqualStrings("current", providers.choiceDescription(.{ .provider = .google }));
 }
@@ -6956,7 +7042,7 @@ test "api key save from setup returns to the selected Connections row" {
     runtime.openPicker(alloc);
     try std.testing.expect(runtime.takePickerChoice(alloc) == null);
     try std.testing.expectEqual(PickerStage.connections, runtime.pickerView().stage);
-    for (0..5) |_| try std.testing.expect(runtime.movePicker(1));
+    for (0..6) |_| try std.testing.expect(runtime.movePicker(1));
     try std.testing.expect((Choice{ .action = .setup }).eql(runtime.takePickerChoice(alloc).?));
 
     runtime.openApiKeyPickerFromRoot(alloc);
@@ -6972,7 +7058,7 @@ test "api key save from setup returns to the selected Connections row" {
     try std.testing.expectEqual(PickerStage.connections, picker.stage);
     try std.testing.expect((Choice{ .action = .setup }).eql(picker.selected_choice.?));
     try std.testing.expect((Choice{ .action = .grok_login }).eql(picker.choiceAt(4).?));
-    try std.testing.expect(picker.choiceIsSelected(picker.choiceAt(5).?));
+    try std.testing.expect(picker.choiceIsSelected(picker.choiceAt(6).?));
 }
 
 test "auth runtime saves and reloads through its injected secret store" {
@@ -7123,6 +7209,7 @@ test "api key stage zeroes its allocation on every exit path" {
             .gemini_loaded => .{ .gemini_saved = .{ .changed = true } },
             .gemini_store_failed => .gemini_store_failed,
             .gemini_reload_failed => .gemini_reload_failed,
+            .freeai_store_failed, .freeai_reload_failed, .freeai_loaded => return error.TestUnexpectedFreeaiSave,
         };
         try std.testing.expect(result == .gateway_unavailable);
         try std.testing.expectEqual(@as(usize, 0), fixture.store_calls);
@@ -7155,6 +7242,7 @@ test "api key stage zeroes its allocation on every exit path" {
             .gemini_loaded => .{ .gemini_saved = .{ .changed = true } },
             .gemini_store_failed => .gemini_store_failed,
             .gemini_reload_failed => .gemini_reload_failed,
+            .freeai_store_failed, .freeai_reload_failed, .freeai_loaded => return error.TestUnexpectedFreeaiSave,
         };
         try std.testing.expect(result == .saved);
         try std.testing.expectEqual(@as(usize, 1), fixture.store_calls);
@@ -7187,6 +7275,7 @@ test "api key stage zeroes its allocation on every exit path" {
             .gemini_loaded => .{ .gemini_saved = .{ .changed = true } },
             .gemini_store_failed => .gemini_store_failed,
             .gemini_reload_failed => .gemini_reload_failed,
+            .freeai_store_failed, .freeai_reload_failed, .freeai_loaded => return error.TestUnexpectedFreeaiSave,
         };
         try std.testing.expect(result == .gateway_refused);
         try std.testing.expectEqual(@as(usize, 0), fixture.store_calls);
@@ -7219,6 +7308,7 @@ test "api key stage zeroes its allocation on every exit path" {
             .gemini_loaded => .{ .gemini_saved = .{ .changed = true } },
             .gemini_store_failed => .gemini_store_failed,
             .gemini_reload_failed => .gemini_reload_failed,
+            .freeai_store_failed, .freeai_reload_failed, .freeai_loaded => return error.TestUnexpectedFreeaiSave,
         };
         try std.testing.expect(result == .store_failed);
         try std.testing.expectEqual(@as(usize, 1), fixture.store_calls);
@@ -7251,6 +7341,7 @@ test "api key stage zeroes its allocation on every exit path" {
             .gemini_loaded => .{ .gemini_saved = .{ .changed = true } },
             .gemini_store_failed => .gemini_store_failed,
             .gemini_reload_failed => .gemini_reload_failed,
+            .freeai_store_failed, .freeai_reload_failed, .freeai_loaded => return error.TestUnexpectedFreeaiSave,
         };
         try std.testing.expect(result == .reload_failed);
         try expectApiKeyAllocationCleared(&runtime, &backing, sentinel);
@@ -7954,7 +8045,7 @@ test "auth provider stage lists Vercel, Google, Codex, then Grok" {
     var picker: Runtime = .{};
     var view = picker.pickerView();
     view.stage = .provider;
-    const expected = [_]model_provider.ProviderId{ .gateway, .google, .codex, .grok };
+    const expected = [_]model_provider.ProviderId{ .gateway, .google, .codex, .grok, .freeai };
     try std.testing.expectEqual(expected.len, view.choiceCount());
     for (expected, 0..) |id, index| {
         try std.testing.expect((Choice{ .provider = id }).eql(view.choiceAt(index).?));

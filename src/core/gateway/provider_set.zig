@@ -69,6 +69,9 @@ pub const Set = struct {
     /// Builds a configured provider's bundle; `configured_context` is passed through.
     configured_fn: ?*const fn (?*anyopaque, *const @import("../config/configured_provider.zig").Definition) Bundle = null,
     configured_context: ?*anyopaque = null,
+    /// Builds Free.ai's bundle. Its route lives in `src/gateway/`, so the host
+    /// hands the builder in as it does for custom connections.
+    freeai_fn: ?*const fn () Bundle = null,
 
     pub fn select(self: Set, provider: model_provider.ProviderId) Bundle {
         return switch (provider) {
@@ -77,6 +80,10 @@ pub const Set = struct {
             .codex => named(self.codex, provider.label()),
             .grok => named(self.grok, provider.label()),
             .google => named(self.google, provider.label()),
+            .freeai => blk: {
+                const factory = self.freeai_fn orelse break :blk .{};
+                break :blk named(factory(), provider.label());
+            },
             .configured => blk: {
                 const factory = self.configured_fn orelse break :blk .{};
                 const registry = @import("../config/configured_provider.zig").Registry{ .definitions = self.definitions };

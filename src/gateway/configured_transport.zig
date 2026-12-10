@@ -5,6 +5,7 @@
 //! and the request for the server's model list. Each protocol's adapter
 //! builds the body and reads the reply.
 const std = @import("std");
+const freeai_models = @import("freeai_models.zig");
 const collections = @import("../core/shared/collections.zig");
 const build_options = @import("build_options");
 const client_mod = @import("client.zig");
@@ -162,7 +163,10 @@ fn commandConnection(definition: *const definitions.Definition) command_auth.Con
 /// An adapter calls this before it builds a body, so a request with the wrong
 /// credential fails on that and not on what the body would have held.
 pub fn tokenOf(definition: *const definitions.Definition, request: streams.ModelRequest) !?[]const u8 {
-    if (request.credential.credentialSource() != .configured) return error.ConfiguredProviderCredentialRequired;
+    const source = request.credential.credentialSource();
+    const expected: @TypeOf(source) = if (std.mem.eql(u8, definition.id, "freeai") and
+        std.mem.eql(u8, definition.base_url, freeai_models.base_url)) .freeai_api_key else .configured;
+    if (source != expected) return error.ConfiguredProviderCredentialRequired;
     const token = request.credential.secret();
     if (token) |value| {
         if (value.len > max_secret_bytes) return error.InvalidConfiguredProviderCredential;

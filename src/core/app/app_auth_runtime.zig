@@ -19,6 +19,7 @@ const pending_revocation = @import("../auth/pending_revocation.zig");
 const builtin_commands = @import("../../builtins/commands.zig");
 const cli_flags = @import("../cli/cli_flags.zig");
 const chatgpt_oauth = @import("../auth/chatgpt_oauth.zig");
+const freeai_api_key = @import("../auth/freeai_api_key.zig");
 const gemini_api_key = @import("../auth/gemini_api_key.zig");
 const google_oauth = @import("../auth/google_oauth.zig");
 const grok_oauth = @import("../auth/grok_oauth.zig");
@@ -562,6 +563,7 @@ pub fn Runtime(comptime App: type) type {
                             .codex => credentials.missing_chatgpt_interactive_credential_message,
                             .grok => credentials.missing_grok_interactive_credential_message,
                             .google => "Google authentication is unavailable.",
+                            .freeai => credentials.missing_freeai_interactive_credential_message,
                             .configured => blk: {
                                 configured_body = try configuredMissingText(app, provider);
                                 break :blk configured_body.?;
@@ -600,6 +602,8 @@ pub fn Runtime(comptime App: type) type {
                         body
                     else if (provider == .google)
                         "Google authentication is unavailable."
+                    else if (provider == .freeai)
+                        credentials.missing_freeai_interactive_credential_message
                     else if (provider == .grok)
                         credentials.missing_grok_interactive_credential_message
                     else
@@ -705,6 +709,20 @@ pub fn Runtime(comptime App: type) type {
                 return;
             }
             defer if (hold_turn_start) agent.worker.releaseTurnStartHold();
+            if (logout_provider == .freeai) {
+                if (comptime !@hasDecl(@TypeOf(app.auth), "reconcileAfterFreeaiLogout")) return;
+                const deleted = freeai_api_key.delete() catch {
+                    try writeAuthNotice(app, .{ .topic = "auth", .tone = .@"error", .body = "Could not remove the saved Free.ai API key." });
+                    return;
+                };
+                if (deleted) applyCredentialChange(app, try app.auth.reconcileAfterFreeaiLogout(app.alloc));
+                try writeAuthNotice(app, .{
+                    .topic = "auth",
+                    .tone = .neutral,
+                    .body = if (deleted) "Removed the saved Free.ai API key." else "No saved Free.ai API key found.",
+                });
+                return;
+            }
             if (logout_provider == .google) return logoutGoogleWithOptions(app, agent, logout_args.disconnect);
             if (logout_provider == .grok) return logoutGrok(app, agent);
             if (logout_provider == .codex) return logoutCodex(app, agent);
@@ -1285,6 +1303,12 @@ pub fn Runtime(comptime App: type) type {
                     .chatgpt_login => try beginChatGptSignIn(app, agent),
                     .grok_login => try beginGrokSignIn(app, agent),
                     .google_login => try beginGoogleSignIn(app, agent),
+                    .freeai_api_key => {
+                        if (comptime !runtime_profile.allows(App, .native_auth) or
+                            !@hasDecl(@TypeOf(app.auth), "openFreeaiApiKeyPicker")) return;
+                        prepareApiKeyInputBoundary(app);
+                        app.auth.openFreeaiApiKeyPicker(app.alloc, true);
+                    },
                     .gemini_api_key => {
                         if (comptime !runtime_profile.allows(App, .native_auth)) {
                             try app.writeDomainNotice(.{
@@ -1655,7 +1679,7 @@ pub fn Runtime(comptime App: type) type {
         fn keySaveSwitchGeneration(app: *App, target: auth_runtime.ApiKeyTarget) ?u64 {
             if (comptime !@hasField(App, "provider_selection")) return null;
             switch (target) {
-                .google => {},
+                .google, .freeai => {},
                 .gateway => {
                     if (comptime !provider_picker_runtime.supported(App)) return null;
                     if (!app.input_runtime.picker.key_field_open) return null;
@@ -1739,6 +1763,19 @@ pub fn Runtime(comptime App: type) type {
                         .body = body,
                     }, true);
                 },
+                .freeai_saved => |saved| {
+                    applyCredentialChange(app, saved.changed);
+                    try writeAuthNotice(app, .{ .topic = "auth", .tone = .neutral, .body = "Free.ai API key saved." });
+                    if (keySaveSwitchesTo(app, agent, saved, .freeai)) {
+                        try switchProvider(app, agent, .freeai, false, .manual);
+                    } else if (!model_provider.authorizesCredential(.freeai, app.auth.credentialSource()) and
+                        provider_runtime.providerOf(app, agent) == .freeai)
+                    {
+                        try switchProvider(app, agent, .freeai, false, .manual);
+                    }
+                },
+                .freeai_store_failed => try writeAuthNotice(app, .{ .topic = "auth", .tone = .@"error", .body = "Could not save the Free.ai API key." }),
+                .freeai_reload_failed => try writeAuthNotice(app, .{ .topic = "auth", .tone = .warning, .body = "Saved the Free.ai API key, but could not reload it." }),
                 .gemini_saved => |saved| {
                     try app.writeDomainNotice(.{
                         .topic = "auth",
@@ -2457,6 +2494,12 @@ pub fn Runtime(comptime App: type) type {
                             prepareApiKeyInputBoundary(app);
                             app.auth.openGoogleApiKeyPicker(app.alloc);
                         },
+                        .freeai => {
+                            if (comptime @hasDecl(@TypeOf(app.auth), "openFreeaiApiKeyPicker")) {
+                                prepareApiKeyInputBoundary(app);
+                                app.auth.openFreeaiApiKeyPicker(app.alloc, false);
+                            }
+                        },
                         .gateway, .configured => {},
                     }
                 }
@@ -2470,6 +2513,8 @@ pub fn Runtime(comptime App: type) type {
                             "Run fx login codex, then try switching again."
                         else if (target == .grok)
                             "Run fx login grok, then try switching again."
+                        else if (target == .freeai)
+                            credentials.missing_freeai_interactive_credential_message
                         else if (target == .google)
                             "Google authentication is unavailable."
                         else
@@ -3345,6 +3390,7 @@ pub fn Runtime(comptime App: type) type {
                 .ai_gateway_api_key,
                 .stored_key,
                 .gemini_api_key,
+                .freeai_api_key,
                 .host_managed,
                 .configured,
                 => {},
@@ -3407,7 +3453,7 @@ pub fn Runtime(comptime App: type) type {
                 .chatgpt_subscription => try beginChatGptSignIn(app, agent),
                 .grok_subscription => try beginGrokSignIn(app, agent),
                 .google_subscription => try beginGoogleSignIn(app, agent),
-                .vercel_oidc_token, .ai_gateway_api_key, .stored_key, .gemini_api_key, .host_managed, .configured => {},
+                .vercel_oidc_token, .ai_gateway_api_key, .stored_key, .gemini_api_key, .freeai_api_key, .host_managed, .configured => {},
             }
         }
 
@@ -3942,7 +3988,7 @@ test "interactive subscription sign-in rejects active and queued work before OAu
                 .codex => try Runtime(BusySignInApp).beginChatGptSignIn(&app, (&app).agent()),
                 .grok => try Runtime(BusySignInApp).beginGrokSignIn(&app, (&app).agent()),
                 .google => try Runtime(BusySignInApp).beginGoogleSignIn(&app, (&app).agent()),
-                .gateway, .configured => unreachable,
+                .gateway, .freeai, .configured => unreachable,
             }
 
             try std.testing.expectEqual(@as(usize, 0), app.auth.start_count);

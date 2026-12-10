@@ -60,6 +60,7 @@ const oauth = @import("../auth/oauth.zig");
 const oauth_transport = @import("../auth/oauth_transport.zig");
 const provider_catalog = @import("../auth/provider_catalog.zig");
 const provider_picker_catalog = @import("../auth/provider_picker_catalog.zig");
+const freeai_api_key = @import("../auth/freeai_api_key.zig");
 const gemini_api_key = @import("../auth/gemini_api_key.zig");
 const google_gemini_models = @import("../../gateway/google_gemini_models.zig");
 const secret = @import("../auth/secret.zig");
@@ -388,7 +389,7 @@ const LoginFlag = enum { api_key };
 const login_flag_ids = cli_flags.idTable(LoginFlag, builtin_commands.login_options);
 
 /// `fx login [<provider>] [--api-key]`, in either order.
-fn parseLoginArgs(rest: []const [:0]const u8) error{ InvalidLoginProviderArgs, ApiKeyNeedsVercelOrGoogle }!LoginArgs {
+fn parseLoginArgs(rest: []const [:0]const u8) error{ InvalidLoginProviderArgs, ApiKeyProviderUnsupported }!LoginArgs {
     var parsed: LoginArgs = .{};
     var provider_arg: ?[]const u8 = null;
     var parser: cli_flags.Parser = .init(builtin_commands.login_options, rest);
@@ -405,7 +406,7 @@ fn parseLoginArgs(rest: []const [:0]const u8) error{ InvalidLoginProviderArgs, A
         parsed.provider = provider_catalog.parse(name) orelse return error.InvalidLoginProviderArgs;
     }
     const provider = parsed.provider orelse .gateway;
-    if (parsed.api_key and provider != .gateway and provider != .google) return error.ApiKeyNeedsVercelOrGoogle;
+    if (parsed.api_key and provider != .gateway and provider != .google and provider != .freeai) return error.ApiKeyProviderUnsupported;
     return parsed;
 }
 
@@ -1649,7 +1650,7 @@ fn formatLoginProviderSwitchNotice(
 ) !?[]u8 {
     if (previous_provider.eql(target)) return null;
     const display_name = switch (target) {
-        .gateway, .codex, .grok, .google => provider_catalog.find(target).name,
+        .gateway, .codex, .grok, .google, .freeai => provider_catalog.find(target).name,
         .configured => target.label(),
     };
     // The model comes from a catalog, and a configured name from the profile.
@@ -1797,6 +1798,7 @@ fn runProviderLogin(alloc: Allocator, cfg: Config, provider: model_provider.Prov
         .codex => chatgpt_oauth.runLogin(alloc, cfg.gateway_provider.oauth_transport, cfg.url_opener),
         .grok => grok_oauth.runLogin(alloc, cfg.gateway_provider.oauth_transport, cfg.url_opener),
         .google => return error.GoogleLoginUsesDedicatedRunner,
+        .freeai => return error.FreeaiLoginUsesApiKey,
         .configured => return error.ConfiguredProviderUsesEnvironmentAuth,
     };
     signed_in catch |err| return signInFailure(hangup_watch, err);
@@ -2036,6 +2038,7 @@ fn activateProviderSelectionFallible(
             .codex => "Codex is already selected.\n",
             .grok => "Grok is already selected.\n",
             .google => "Google is already selected.\n",
+            .freeai => "Free.ai is already selected.\n",
             .configured => "Configured provider is already selected.\n",
         });
         return true;
@@ -2074,6 +2077,7 @@ fn activateProviderSelectionFallible(
             switch (target) {
                 .codex => "Codex credential is unavailable",
                 .grok => "Grok credential is unavailable",
+                .freeai => credentials.missing_freeai_credential_message,
                 .google => "configure a Google credential first: run fx login google to use your Google AI Ultra plan, or, for a Gemini API key, run fx login google --api-key or set GEMINI_API_KEY",
                 .gateway => "configure a Gateway credential first",
                 .configured => blk: {
@@ -2089,6 +2093,7 @@ fn activateProviderSelectionFallible(
             .codex => "Codex model catalog is unavailable",
             .grok => "Grok model catalog is unavailable",
             .google => "Google model catalog is unavailable",
+            .freeai => "Free.ai model catalog is unavailable",
             .gateway => "Gateway model catalog is unavailable",
             .configured => "Configured model catalog is unavailable",
         });
@@ -2242,7 +2247,7 @@ fn activateProviderSelectionFallible(
     if (performed_login) |provider| switch (provider) {
         .codex => try writeStdout(deps, "Signed in with Codex.\n"),
         .grok => try writeStdout(deps, "Signed in with Grok.\n"),
-        .gateway, .google, .configured => {},
+        .gateway, .google, .freeai, .configured => {},
     };
     if (caller == .provider_command) {
         try writeStdout(deps, switch (target) {
@@ -2250,6 +2255,7 @@ fn activateProviderSelectionFallible(
             .codex => "Provider set to Codex.\n",
             .grok => "Provider set to Grok.\n",
             .google => "Provider set to Google.\n",
+            .freeai => "Provider set to Free.ai.\n",
             .configured => "Provider set to configured connection.\n",
         });
     }
@@ -2455,7 +2461,7 @@ fn runNonInteractiveWithDeps(
         .login => |rest| {
             const login_args = parseLoginArgs(rest) catch |err| {
                 switch (err) {
-                    error.ApiKeyNeedsVercelOrGoogle => try writeStderr(deps, "fx login: --api-key works only with vercel or google\n"),
+                    error.ApiKeyProviderUnsupported => try writeStderr(deps, "fx login: --api-key works only with vercel, google, or freeai\n"),
                     error.InvalidLoginProviderArgs => {
                         try writeFlagFailure(alloc, deps, .login, rest);
                         try writeStderr(deps, "usage: fx " ++ builtin_commands.login_usage ++ "\n");
@@ -2471,6 +2477,9 @@ fn runNonInteractiveWithDeps(
                 try writeStderr(deps, "fx login: no provider selected\n");
                 return .handled_failure;
             };
+            if (login_provider == .freeai) {
+                return if (try runFreeaiPasteSetup(alloc, deps)) .handled_success else .handled_failure;
+            }
             if (login_args.api_key) {
                 const saved = if (login_provider == .google)
                     try runGeminiPasteSetup(alloc, deps, "fx login google")
@@ -2526,7 +2535,7 @@ fn runNonInteractiveWithDeps(
                 },
                 .codex => try writeStdout(deps, "Signed in with Codex.\n"),
                 .grok => try writeStdout(deps, "Signed in with Grok.\n"),
-                .google => unreachable,
+                .google, .freeai => unreachable,
                 .configured => try writeStdout(deps, configuredLoginNotice()),
             }
             try switch_notice.write(deps);
@@ -2617,6 +2626,14 @@ fn runNonInteractiveWithDeps(
                         break :result .handled_failure;
                     },
                 };
+            }
+            if (login_provider == .freeai) {
+                const deleted = freeai_api_key.delete() catch {
+                    try writeStderr(deps, "fx logout: could not remove the saved Free.ai API key\n");
+                    return .handled_failure;
+                };
+                try writeStdout(deps, if (deleted) "Removed the saved Free.ai API key.\n" else "No saved Free.ai API key found.\n");
+                return .handled_success;
             }
             if (login_provider == .google) return runGoogleLogout(alloc, cfg, deps, &hangup_watch, &revocation_transport, logout_args.disconnect);
             const wait_line: LogoutWaitLine = .{ .deps = deps, .text = LogoutWaitLine.fx_login };
@@ -2949,6 +2966,7 @@ fn runNonInteractiveWithDeps(
                     .codex => "fx models: Codex model catalog is unavailable\n",
                     .grok => "fx models: Grok model catalog is unavailable\n",
                     .google => "fx models: Google model catalog is unavailable\n",
+                    .freeai => "fx models: Free.ai model catalog is unavailable\n",
                     .configured => "fx models: Configured model catalog is unavailable\n",
                 });
                 return .handled_failure;
@@ -3769,6 +3787,29 @@ fn runGeminiPasteSetup(alloc: Allocator, deps: RunDeps, command: []const u8) !bo
     const message = try alloc.print("Saved Gemini API key to {s}.\n", .{label});
     defer alloc.free(message);
     try writeStdout(deps, message);
+    return true;
+}
+
+fn runFreeaiPasteSetup(alloc: Allocator, deps: RunDeps) !bool {
+    const command = "fx login freeai";
+    if (!try deps.setup_terminal_available(deps.setup_ctx)) {
+        try writePasteFailure(alloc, deps, command, "an interactive terminal is required to paste an API key");
+        return false;
+    }
+    try writeStderr(deps, "Paste Free.ai API key from " ++ freeai_api_key.settings_url ++ " (input hidden): ");
+    const key = deps.read_masked_key(deps.setup_ctx, alloc, deps.write_stderr, deps.stderr_ctx) catch |err| {
+        if (isTerminalOrOutputGone(err)) return err;
+        try writeStderr(deps, "\n");
+        try writePasteFailure(alloc, deps, command, "API key was not saved");
+        return false;
+    };
+    defer secret.zeroAndFree(alloc, key);
+    try writeStderr(deps, "\n");
+    freeai_api_key.save(alloc, key) catch {
+        try writePasteFailure(alloc, deps, command, "API key was not saved");
+        return false;
+    };
+    try writeStdout(deps, "Saved Free.ai API key. Run fx provider freeai to select Free.ai.\n");
     return true;
 }
 
@@ -6758,7 +6799,7 @@ fn retryKeptSignOuts(
         .grok => .{ .grok, "Grok", LogoutWaitLine.grok_kept, grok_oauth.retryKeptSignOuts },
         .google => .{ .google, "Google", LogoutWaitLine.google_kept, google_oauth.retryKeptSignOuts },
         .gateway => .{ .fx_login, "Vercel", LogoutWaitLine.fx_login_kept, login_flow.retryKeptSignOuts },
-        .configured => return,
+        .freeai, .configured => return,
     };
     var transport = hangup_watch.signInTransport(cfg.gateway_provider.oauth_transport);
     const wait_line: LogoutWaitLine = .{ .deps = deps, .text = wait_text };
@@ -9092,14 +9133,16 @@ test "login --api-key stores a pasted key without a warning" {
     try std.testing.expectEqual(@as(u32, 0o600), stat.permissions.toMode() & 0o777);
 }
 
-test "login arguments take one provider and --api-key only for vercel and google" {
+test "login arguments take one provider and --api-key only for vercel, google, and freeai" {
     try std.testing.expectEqual(LoginArgs{}, try parseLoginArgs(&.{}));
     try std.testing.expectEqual(LoginArgs{ .provider = .codex }, try parseLoginArgs(&.{"codex"}));
     try std.testing.expectEqual(LoginArgs{ .provider = .google }, try parseLoginArgs(&.{"google"}));
     try std.testing.expectEqual(LoginArgs{ .provider = .gateway, .api_key = true }, try parseLoginArgs(&.{ "--api-key", "vercel" }));
     try std.testing.expectEqual(LoginArgs{ .provider = .google, .api_key = true }, try parseLoginArgs(&.{ "google", "--api-key" }));
     try std.testing.expectEqual(LoginArgs{ .provider = .google, .api_key = true }, try parseLoginArgs(&.{ "--api-key", "google" }));
-    try std.testing.expectError(error.ApiKeyNeedsVercelOrGoogle, parseLoginArgs(&.{ "codex", "--api-key" }));
+    try std.testing.expectError(error.ApiKeyProviderUnsupported, parseLoginArgs(&.{ "codex", "--api-key" }));
+    try std.testing.expectEqual(model_provider.ProviderId.freeai, (try parseLoginArgs(&.{"freeai"})).provider.?);
+    try std.testing.expect((try parseLoginArgs(&.{ "freeai", "--api-key" })).api_key);
     try std.testing.expectError(error.InvalidLoginProviderArgs, parseLoginArgs(&.{ "vercel", "codex" }));
     try std.testing.expectError(error.InvalidLoginProviderArgs, parseLoginArgs(&.{"--bogus"}));
 }

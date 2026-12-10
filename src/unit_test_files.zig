@@ -153,6 +153,7 @@ test {
     _ = @import("core/auth/credential_authority.zig");
     _ = @import("core/auth/credentials.zig");
     _ = @import("core/auth/dpop.zig");
+    _ = @import("core/auth/freeai_api_key.zig");
     _ = @import("core/auth/gemini_api_key.zig");
     _ = @import("core/auth/google_oauth.zig");
     _ = @import("core/auth/google_plan_pause.zig");
@@ -705,6 +706,7 @@ test {
     _ = @import("gateway/client.zig");
     _ = @import("gateway/configured_responses.zig");
     _ = @import("gateway/configured_transport.zig");
+    _ = @import("gateway/freeai.zig");
     _ = @import("gateway/function_tools.zig");
     _ = @import("gateway/gemini_errors.zig");
     _ = @import("gateway/gemini_interactions_protocol.zig");

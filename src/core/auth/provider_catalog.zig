@@ -52,6 +52,16 @@ pub const entries = [_]Entry{
         .subscription = true,
         .login_source = .grok_subscription,
     },
+    .{
+        .id = .freeai,
+        .slug = "freeai",
+        .aliases = &.{"free.ai"},
+        .name = "Free.ai",
+        .route_name = "Free.ai",
+        .description = "A Free.ai API key",
+        .subscription = false,
+        .login_source = .freeai_api_key,
+    },
 };
 
 /// The sign-in names joined with `|`, as `fx login` and `/logout` usage shows them.
@@ -110,6 +120,8 @@ test "auth provider catalog uses the model provider identity and explicit aliase
     try std.testing.expectEqual(model_provider.ProviderId.grok, parse("grok").?);
     try std.testing.expectEqual(model_provider.ProviderId.google, parse("google").?);
     try std.testing.expectEqual(model_provider.ProviderId.google, parse("GOOGLE").?);
+    try std.testing.expectEqual(model_provider.ProviderId.freeai, parse("freeai").?);
+    try std.testing.expectEqual(model_provider.ProviderId.freeai, parse("free.ai").?);
     try std.testing.expect(parse("openai-codex") == null);
     try std.testing.expect(parse("chatgpt") == null);
     try std.testing.expect(parse("unknown") == null);
@@ -124,14 +136,14 @@ test "auth provider catalog uses the model provider identity and explicit aliase
     try std.testing.expectEqual(types.CredentialSource.gemini_api_key, google.login_source);
 }
 
-test "catalog lists Vercel first, then Google, Codex, and Grok" {
-    const expected = [_]model_provider.ProviderId{ .gateway, .google, .codex, .grok };
+test "catalog lists Vercel first, then Google, Codex, Grok, and Free.ai" {
+    const expected = [_]model_provider.ProviderId{ .gateway, .google, .codex, .grok, .freeai };
     try std.testing.expectEqual(expected.len, entries.len);
     for (expected, entries) |id, entry| try std.testing.expect(entry.id.eql(id));
 }
 
 test "the catalog names its providers in its own order" {
-    try std.testing.expectEqualStrings("vercel|google|codex|grok", slug_choices);
-    try std.testing.expectEqualStrings("gateway, google, codex, grok", provider_name_list);
+    try std.testing.expectEqualStrings("vercel|google|codex|grok|freeai", slug_choices);
+    try std.testing.expectEqualStrings("gateway, google, codex, grok, freeai", provider_name_list);
     for (provider_names, entries) |name, entry| try std.testing.expect(model_provider.parse(name).?.eql(entry.id));
 }

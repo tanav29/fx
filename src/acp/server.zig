@@ -644,6 +644,7 @@ pub fn missingCredentialMessage(provider: model_provider.ProviderId) []const u8 
         .codex => credentials.missing_chatgpt_credential_message,
         .grok => credentials.missing_grok_credential_message,
         .google => credentials.missing_google_credential_message,
+        .freeai => credentials.missing_freeai_credential_message,
         .configured => "Configured provider authentication is unavailable",
     };
 }

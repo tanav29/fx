@@ -448,13 +448,13 @@ describe("configured providers", () => {
       expect(selection.code).toBe(2);
       expect(selection.stdout).toBe("");
       expect(selection.stderr).toBe(
-        'fx provider: unknown provider remte; expected gateway, google, codex, grok, or a name under "providers" in ~/.fx/settings.json or an installed mod\n',
+        'fx provider: unknown provider remte; expected gateway, google, codex, grok, freeai, or a name under "providers" in ~/.fx/settings.json or an installed mod\n',
       );
       // fx ask --provider names it the same way.
       const ask = await runFx(["ask", "--provider", "remte", "hi"], { cwd: f.workspace, env: f.env });
       expect(ask.code).toBe(2);
       expect(ask.stderr).toBe(
-        'fx ask: unknown provider remte; expected gateway, google, codex, grok, or a name under "providers" in ~/.fx/settings.json or an installed mod\n',
+        'fx ask: unknown provider remte; expected gateway, google, codex, grok, freeai, or a name under "providers" in ~/.fx/settings.json or an installed mod\n',
       );
       expect(readFileSync(f.settingsPath, "utf8")).toBe(before);
       expect(f.requests).toHaveLength(0);
@@ -2977,6 +2977,53 @@ describe("outbound proxy", () => {
       expect(text.includes(Buffer.from(`${user}:${password}`).toString("base64"))).toBe(false);
     }
   }
+
+  test("Free.ai selects its coding model and streams with its own API key", async () => {
+    const f = fixture();
+    const pki = makePrivateCa(f.home, "DNS:www.freeai.com");
+    const requests: Array<{ path: string; authorization: string | null; model: string }> = [];
+    const endpoint = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      tls: { cert: pki.cert, key: pki.key },
+      async fetch(req) {
+        const body = await req.json() as { model: string };
+        requests.push({ path: new URL(req.url).pathname, authorization: req.headers.get("authorization"), model: body.model });
+        return completion(body.model, "Free.ai reply");
+      },
+    });
+    const proxy = await connectProxy({ target: endpoint.port });
+    try {
+      const env = {
+        ...f.env,
+        ...noProxy,
+        FREEAI_API_KEY: "freeai-fixture-key",
+        AI_GATEWAY_API_KEY: "unrelated-gateway-key",
+        HTTPS_PROXY: `http://127.0.0.1:${proxy.port}`,
+        SSL_CERT_FILE: pki.caPath,
+      };
+      const selected = await runFx(["provider", "freeai"], { cwd: f.workspace, env });
+      expect(selected.stderr).toBe("");
+      expect(selected.code).toBe(0);
+      expect(selected.stdout).toContain("Free.ai");
+
+      const answer = await runFx(["ask", "--json", "--no-save", "hello"], { cwd: f.workspace, env });
+      expect(answer.stderr).toBe("");
+      expect(answer.code).toBe(0);
+      expect(JSON.parse(answer.stdout).final_output).toBe("Free.ai reply");
+      expect(proxy.seen.heads).toEqual(["CONNECT www.freeai.com:443 HTTP/1.1"]);
+      expect(proxy.seen.auth).toEqual([null]);
+      expect(requests).toEqual([{
+        path: "/api/v1/chat/completions",
+        authorization: "Bearer freeai-fixture-key",
+        model: "auto/coding:free",
+      }]);
+    } finally {
+      proxy.close();
+      endpoint.stop(true);
+      f.close();
+    }
+  }, 30000);
 
   test("HTTPS through a proxy that needs a password returns the model's reply over TLS", async () => {
     const model = privateModelServer();
