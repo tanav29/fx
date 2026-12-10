@@ -46,7 +46,7 @@ pub fn storeInteractive() host.SecretStoreWriteError!bool {
 }
 
 pub fn presence() host.SecretStorePresence {
-    if (comptime host_target.is_wasm) return .missing;
+    if (comptime host_target.is_wasm or host_target.is_windows) return .missing;
     if (usesKeychain()) {
         return native_keychain.geminiApiKeyPresence() catch .unavailable;
     }
@@ -55,7 +55,7 @@ pub fn presence() host.SecretStorePresence {
 
 /// Caller owns the returned slice and must zero and free it with `secret.zeroAndFree`.
 pub fn load(alloc: Allocator) host.SecretStoreLoadError!?[]u8 {
-    if (comptime host_target.is_wasm) return null;
+    if (comptime host_target.is_wasm or host_target.is_windows) return null;
     if (usesKeychain()) {
         return native_keychain.loadGeminiApiKey(alloc) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
@@ -67,7 +67,7 @@ pub fn load(alloc: Allocator) host.SecretStoreLoadError!?[]u8 {
 }
 
 pub fn save(alloc: Allocator, value: []const u8) host.SecretStoreWriteError!void {
-    if (comptime host_target.is_wasm) return error.StoredKeyWriteFailed;
+    if (comptime host_target.is_wasm or host_target.is_windows) return error.StoredKeyWriteFailed;
     // A pasted key often carries a newline or spaces; loads trim the same way,
     // so a key that is only whitespace would save but never load.
     const key = std.mem.trim(u8, value, " \t\r\n");
@@ -80,7 +80,7 @@ pub fn save(alloc: Allocator, value: []const u8) host.SecretStoreWriteError!void
 }
 
 pub fn delete(alloc: Allocator) host.SecretStoreWriteError!bool {
-    if (comptime host_target.is_wasm) return false;
+    if (comptime host_target.is_wasm or host_target.is_windows) return false;
     if (usesKeychain()) {
         return native_keychain.deleteGeminiApiKey(alloc) catch |err| return writeFailed("keychain_delete", err);
     }

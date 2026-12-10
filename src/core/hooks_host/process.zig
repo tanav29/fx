@@ -40,6 +40,19 @@ pub fn run(
     owner: live_groups.Owner,
     request: hooks.host.ProcessRequest,
 ) std.mem.Allocator.Error!hooks.host.ProcessResult {
+    if (comptime builtin.target.os.tag == .windows) {
+        return .{ .spawn_failed = try alloc.dupe(u8, "hook processes are unavailable on Windows") };
+    }
+    return runSupported(alloc, io, base_env, owner, request);
+}
+
+fn runSupported(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    base_env: ?*const std.process.Environ.Map,
+    owner: live_groups.Owner,
+    request: hooks.host.ProcessRequest,
+) std.mem.Allocator.Error!hooks.host.ProcessResult {
     if (builtin.target.os.tag == .wasi or builtin.single_threaded) {
         return .{ .spawn_failed = try alloc.dupe(u8, "this fx build cannot run hook processes") };
     }
@@ -80,7 +93,7 @@ pub fn run(
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .pipe,
-        .pgid = 0,
+        .pgid = if (comptime builtin.target.os.tag == .windows) null else 0,
     }, .{ .owner = owner }) catch |err| switch (err) {
         error.TooManyChildren => return refuseFull(alloc, request.argv),
         else => return .{ .spawn_failed = try fmt_rt.allocPrint(alloc, "{s}: {s}", .{ request.argv[0], @errorName(err) }) },

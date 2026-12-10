@@ -651,7 +651,11 @@ fn replaceProcessDefault(
 
 /// Lets `fd` alone cross the exec: every other fd is close-on-exec by then.
 fn keepAcrossExec(fd: i32) error{SystemResources}!void {
-    if (std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, 0)) != 0) return error.SystemResources;
+    if (comptime builtin.target.os.tag == .windows) {
+        return error.SystemResources;
+    } else {
+        if (std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, 0)) != 0) return error.SystemResources;
+    }
 }
 
 test "a relaunch keeps only the key pipe's read end across the exec" {

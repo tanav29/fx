@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const assistant_presentation = @import("../core/agent/assistant_presentation.zig");
 const diff_mod = @import("../core/output/diff.zig");
 const types = @import("../core/shared/types.zig");
@@ -151,7 +152,19 @@ pub const Runtime = struct {
         header: ui_render.AskHeader,
         no_color: bool,
     ) !Runtime {
-        const raw_layout = try ui_terminal.queryLayout(std.posix.STDOUT_FILENO, 0);
+        if (comptime builtin.target.os.tag == .windows) {
+            return error.NotATerminal;
+        } else {
+            return initOnTerminal(alloc, header, no_color);
+        }
+    }
+
+    fn initOnTerminal(
+        alloc: Allocator,
+        header: ui_render.AskHeader,
+        no_color: bool,
+    ) !Runtime {
+        const raw_layout = try ui_terminal.queryLayout(std.Io.File.stdout().handle, 0);
         const layout = zeroFooterLayout(raw_layout);
         var terminal = shell_runtime.TerminalState{};
         var theme_notice: ThemeNotice = .{};
@@ -256,7 +269,7 @@ pub const Runtime = struct {
 
         self.terminal_prepared = true;
         try self.writeTerminalBytes(prepare_terminal_sequence);
-        if (self.shell.stdout_file.handle == std.posix.STDOUT_FILENO) {
+        if (self.shell.stdout_file.handle == std.Io.File.stdout().handle) {
             giveback.prepared.store(true, .release);
             giveback.installSuspend();
         }
@@ -449,7 +462,7 @@ pub const Runtime = struct {
     /// shadow says, and with `writing` the theme's colors too, since a frame
     /// that goes out now can set them before the shadow knows.
     fn publishColors(self: *const Runtime, writing: bool) void {
-        if (self.shell.stdout_file.handle != std.posix.STDOUT_FILENO) return;
+        if (self.shell.stdout_file.handle != std.Io.File.stdout().handle) return;
         const shadow = self.shell.shadow_vt orelse return;
         var held = giveback.bits(shadow.default_foreground != null, shadow.default_background != null);
         if (writing) held |= giveback.bits(
@@ -622,7 +635,7 @@ pub const Runtime = struct {
             try self.writeTerminalBytes(ui_terminal.themeColorsResetSequence(shadow.default_foreground != null, shadow.default_background != null));
         }
         try self.writeTerminalBytes(restore_terminal_sequence);
-        if (self.shell.stdout_file.handle == std.posix.STDOUT_FILENO) {
+        if (self.shell.stdout_file.handle == std.Io.File.stdout().handle) {
             giveback.prepared.store(false, .release);
             giveback.uninstallSuspend();
         }
@@ -796,6 +809,21 @@ fn probeTerminal(
     theme_notice: ?*ThemeNotice,
 ) shell_runtime.CursorPosition {
     const fallback = shell_runtime.CursorPosition{ .row = layout.rows, .col = 1 };
+    if (comptime builtin.target.os.tag == .windows) {
+        return fallback;
+    } else {
+        return probeTerminalOnTerminal(terminal, layout, no_color, probe, theme_notice);
+    }
+}
+
+fn probeTerminalOnTerminal(
+    terminal: *shell_runtime.TerminalState,
+    layout: types.Layout,
+    no_color: bool,
+    probe: TerminalProbe,
+    theme_notice: ?*ThemeNotice,
+) shell_runtime.CursorPosition {
+    const fallback = shell_runtime.CursorPosition{ .row = layout.rows, .col = 1 };
     const sets_theme = probe == .startup;
     // A light/dark pin was applied before presentation setup; leave it alone.
     const theme_locked = ui_render.themeInputLocked();
@@ -803,7 +831,7 @@ fn probeTerminal(
         const fallback_light = if (no_color) false else ui_render.explicitThemeOverride() orelse false;
         ui_render.initTheme(fallback_light, null);
     }
-    if (std.c.isatty(std.posix.STDIN_FILENO) == 0) return fallback;
+    if (std.c.isatty(std.Io.File.stdin().handle) == 0) return fallback;
     terminal.captureOriginalTermios() catch return fallback;
     terminal.enableRawMode() catch return fallback;
     defer terminal.disableRawMode();

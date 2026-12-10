@@ -2298,6 +2298,11 @@ fn runIfRequestedWithDeps(alloc: Allocator, args: []const [:0]const u8, cfg: Con
     };
     switch (parsed_launch) {
         .interactive => |*launch| {
+            if (comptime builtin.target.os.tag == .windows) {
+                try writeStderr(deps, "fx: interactive terminal mode is unavailable on Windows. Use fx ask --no-save.\n");
+                launch.deinit(alloc);
+                return .handled_failure;
+            }
             if (launch.requested_resume) |*target| {
                 if (try resolveResumeFolder(alloc, target)) |folder| {
                     var message: std.Io.Writer.Allocating = .init(alloc);
@@ -2391,17 +2396,27 @@ fn runNonInteractiveWithDeps(
         return .handled_success;
     };
 
+    if (comptime builtin.target.os.tag == .windows) {
+        return switch (parsed_command) {
+            .help => blk: {
+                try writeTopLevelHelp(alloc, cfg.command_catalog, deps, cfg.version, .stdout);
+                break :blk .handled_success;
+            },
+            .ask => |rest| runAskCommand(alloc, rest, cfg, deps, global_args.modifiers),
+            else => blk: {
+                try writeStderr(deps, "fx: this command is unavailable on Windows. Use fx ask --no-save.\n");
+                break :blk .handled_failure;
+            },
+        };
+    }
+
     switch (parsed_command) {
         .interactive, .resume_session => unreachable,
         .help => {
             try writeTopLevelHelp(alloc, cfg.command_catalog, deps, cfg.version, .stdout);
             return .handled_success;
         },
-        .ask => |rest| {
-            try writeMcpProfileWarningIfPresent(alloc, cfg, deps);
-            const exit_code = try cli_ask.run(alloc, rest, workflowConfigWithLaunchModifiers(cfg, global_args.modifiers), cfg.context_registry, cfg.tool_set);
-            return if (exit_code == 0) .handled_success else .{ .handled_exit = exit_code };
-        },
+        .ask => |rest| return runAskCommand(alloc, rest, cfg, deps, global_args.modifiers),
         .acp => |rest| {
             var bad: ?BadAgentValue = null;
             var acp_opts = parseAcpArgs(alloc, rest, &bad) catch |err| switch (err) {
@@ -3877,7 +3892,7 @@ fn runGoogleLogout(
 /// terminal that hung up is an error, so the command ends quietly instead of
 /// saying it needs a terminal.
 fn setupTerminalAvailableDefault(_: ?*anyopaque) error{TerminalHungUp}!bool {
-    terminal_hangup.requireTerminals(std.posix.STDIN_FILENO, std.posix.STDERR_FILENO) catch |err| switch (err) {
+    terminal_hangup.requireTerminals(std.Io.File.stdin().handle, std.Io.File.stderr().handle) catch |err| switch (err) {
         error.NotATerminal => return false,
         error.TerminalHungUp => return error.TerminalHungUp,
     };
@@ -3890,6 +3905,11 @@ fn readMaskedKeyDefault(
     write_mask: WriteFn,
     write_ctx: ?*anyopaque,
 ) ![]u8 {
+    if (comptime builtin.target.os.tag == .windows) return error.NotATerminal;
+    return readMaskedKeyPosix(alloc, write_mask, write_ctx);
+}
+
+fn readMaskedKeyPosix(alloc: Allocator, write_mask: WriteFn, write_ctx: ?*anyopaque) ![]u8 {
     var raw = try MaskedKeyRawMode.enable();
     defer raw.disable();
 
@@ -3900,12 +3920,12 @@ fn readMaskedKeyDefault(
 
     while (input.items.len < 8 * 1024) {
         var byte: [1]u8 = undefined;
-        const n = std.posix.read(std.posix.STDIN_FILENO, &byte) catch |err| {
-            if (terminal_hangup.terminalGone(std.posix.STDIN_FILENO, err)) return error.TerminalHungUp;
+        const n = std.posix.read(std.Io.File.stdin().handle, &byte) catch |err| {
+            if (terminal_hangup.terminalGone(std.Io.File.stdin().handle, err)) return error.TerminalHungUp;
             return err;
         };
         if (n == 0) {
-            if (terminal_hangup.terminalInputGone(std.posix.STDIN_FILENO)) return error.TerminalHungUp;
+            if (terminal_hangup.terminalInputGone(std.Io.File.stdin().handle)) return error.TerminalHungUp;
             return error.SetupCancelled;
         }
         switch (byte[0]) {
@@ -3936,14 +3956,19 @@ fn readMaskedKeyDefault(
 
 const MaskedKeyRawMode = struct {
     original: std.posix.termios = undefined,
-    stdin_fd: std.posix.fd_t = std.posix.STDIN_FILENO,
+    stdin_fd: std.posix.fd_t = if (builtin.target.os.tag == .windows) undefined else std.posix.STDIN_FILENO,
     active: bool = false,
 
     fn enable() !MaskedKeyRawMode {
-        return enableFds(std.posix.STDIN_FILENO, std.posix.STDERR_FILENO);
+        return enableFds(std.Io.File.stdin().handle, std.Io.File.stderr().handle);
     }
 
     fn enableFds(stdin_fd: std.posix.fd_t, stderr_fd: std.posix.fd_t) !MaskedKeyRawMode {
+        if (comptime builtin.target.os.tag == .windows) return error.NotATerminal;
+        return enableFdsPosix(stdin_fd, stderr_fd);
+    }
+
+    fn enableFdsPosix(stdin_fd: std.posix.fd_t, stderr_fd: std.posix.fd_t) !MaskedKeyRawMode {
         try terminal_hangup.requireTerminals(stdin_fd, stderr_fd);
 
         var self: MaskedKeyRawMode = .{ .stdin_fd = stdin_fd };
@@ -3982,7 +4007,9 @@ const MaskedKeyRawMode = struct {
 
     fn disable(self: *MaskedKeyRawMode) void {
         if (!self.active) return;
-        io_mod.setTerminalMode(self.stdin_fd, self.original) catch {};
+        if (comptime builtin.target.os.tag != .windows) {
+            io_mod.setTerminalMode(self.stdin_fd, self.original) catch {};
+        }
         self.active = false;
     }
 };
@@ -4332,7 +4359,7 @@ fn runTopLevelMcp(
 
 /// Whether the terminal that stdout or stderr writes to hung up, checked now. A closed descriptor, a pipe, a file, or /dev/null never counts.
 fn stdioHungUpDefault() bool {
-    return terminal_hangup.terminalHungUp(std.posix.STDOUT_FILENO) or terminal_hangup.terminalHungUp(std.posix.STDERR_FILENO);
+    return terminal_hangup.terminalHungUp(std.Io.File.stdout().handle) or terminal_hangup.terminalHungUp(std.Io.File.stderr().handle);
 }
 
 /// What `fx mod` asks before each change (`verbs.HangUpProbe`): whether a write to stdout or stderr found a
@@ -6145,6 +6172,12 @@ fn workflowConfig(cfg: Config) @import("cli_ask.zig").Config {
         .mode_registry = cfg.mode_registry,
         .load_mcp_host = cfg.load_mcp_host,
     };
+}
+
+fn runAskCommand(alloc: Allocator, args: []const [:0]const u8, cfg: Config, deps: RunDeps, modifiers: LaunchModifiers) !RunResult {
+    if (comptime builtin.target.os.tag != .windows) try writeMcpProfileWarningIfPresent(alloc, cfg, deps);
+    const exit_code = try cli_ask.run(alloc, args, workflowConfigWithLaunchModifiers(cfg, modifiers), cfg.context_registry, cfg.tool_set);
+    return if (exit_code == 0) .handled_success else .{ .handled_exit = exit_code };
 }
 
 fn workflowConfigWithLaunchModifiers(

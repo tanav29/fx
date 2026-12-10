@@ -11,6 +11,7 @@ const private_file_permissions = std.Io.File.Permissions.fromMode(0o600);
 /// Creates `path` with owner-only permissions, writes `contents`, and syncs
 /// it. Fails with `error.PathAlreadyExists` when anything is at `path`.
 pub fn write(path: []const u8, contents: []const u8) !void {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.OperationUnsupported;
     var file = try std.Io.Dir.createFileAbsolute(io_mod.getIo(), path, .{
         .exclusive = true,
         .truncate = false,

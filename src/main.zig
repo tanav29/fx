@@ -19,11 +19,15 @@ comptime {
 }
 
 pub const version = @import("version.zig").version;
+pub const std_options_FilePermissions = if (builtin.target.os.tag == .windows)
+    @import("core/shared/windows_file_permissions.zig").Permissions
+else
+    null;
 
 /// Panics save a crash record for `/trace`, except in tests, which keep the
 /// default handler. Debug and test builds keep formatted safety-panic messages;
 /// release builds use static messages with `pc_offset` in the crash record.
-pub const panic = if (builtin.is_test)
+pub const panic = if (builtin.is_test or builtin.target.os.tag == .windows)
     std.debug.FullPanic(std.debug.defaultPanic)
 else if (builtin.optimize == .debug)
     std.debug.FullPanic(crash_panic.handle)
@@ -34,7 +38,7 @@ else
 /// stack trace only in builds with debug info, and aborts. Test builds keep that
 /// default handler.
 pub const debug = struct {
-    pub const handleSegfault = if (builtin.is_test) std.debug.defaultHandleSegfault else crash_panic.handleSegfault;
+    pub const handleSegfault = if (builtin.is_test or builtin.target.os.tag == .windows) std.debug.defaultHandleSegfault else crash_panic.handleSegfault;
 };
 
 const app_lifecycle = @import("core/app/app_lifecycle.zig");
@@ -239,6 +243,9 @@ const resize_debounce_ms: i64 = 100;
 const max_transcript_bytes: usize = 256 * 1024;
 const default_max_agent_steps: usize = agent_steps.default_max_agent_steps;
 const native_gateway_provider = builtin_gateway.provider;
+const cli_process_provider = if (host_target.is_windows) process_provider.unavailable_provider else shell_process_provider.provider;
+const cli_secret_store = if (host_target.is_windows) host.unavailable_secret_store else native_host.secret_store;
+const cli_tool_set = if (host_target.is_windows) tool_set_contract.empty else builtin_tools.advertisement_set;
 const max_history_turns = agents.max_history_turns;
 const max_list_entries: usize = 100;
 const max_read_file_bytes: usize = 50 * 1024;
@@ -4991,8 +4998,61 @@ const App = struct {
 };
 
 comptime {
-    if (!builtin.is_test and !host_target.is_wasm) {
-        @export(&main, .{ .name = "main" });
+    if (!builtin.is_test and !host_target.is_wasm and builtin.target.os.tag != .windows) {
+        @export(&posixMain, .{ .name = "main" });
+    }
+}
+
+pub const main = if (builtin.target.os.tag == .windows) windowsMain else posixMain;
+
+fn windowsMain(init: std.process.Init) !u8 {
+    io_mod.setIo(init.io);
+    io_mod.setEnvironMap(init.environ_map);
+    const alloc = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(alloc);
+    const cli_args = if (args.len > 0) args[1..] else args;
+    if (io_mod.getenv("FX_HOME")) |home| {
+        profile_paths.useFxHome(home, io_mod.homeEnvironmentPath()) catch {
+            try writeStderrFast("fx: FX_HOME must be an absolute path outside your home folder\n");
+            return 1;
+        };
+    }
+    const auth_mode = credentials.parseAuthMode(io_mod.getenv("FX_AUTH_MODE")) catch {
+        try writeStderrFast("fx: FX_AUTH_MODE must be local or host-managed\n");
+        return 1;
+    };
+    const cfg = entryConfig(auth_mode, cli_args);
+    switch (try app_entry_runtime.runBeforeInteractive(alloc, cli_args, cfg)) {
+        .interactive => |launch| {
+            var threaded = std.Io.Threaded.init(alloc, .{
+                .argv0 = .init(init.minimal.args),
+                .environ = .{ .block = .global },
+                .async_limit = .unlimited,
+            });
+            defer threaded.deinit();
+            io_mod.setIo(threaded.io());
+
+            var owned_launch = launch;
+            var app: App = undefined;
+            const outcome = app_entry_runtime.runInteractive(App, &app, alloc, &owned_launch, auth_mode) catch |err| {
+                var message: std.Io.Writer.Allocating = .init(alloc);
+                try message.writer.print("fx: interactive session failed: {s}\n", .{@errorName(err)});
+                try writeStderrFast(message.written());
+                return 1;
+            };
+            return switch (outcome) {
+                .returned => 0,
+                .exit => |code| code,
+            };
+        },
+        .returned => {
+            if (comptime !build_options.libfx) command_auth.shutdown();
+            return 0;
+        },
+        .exit => |code| {
+            if (comptime !build_options.libfx) command_auth.shutdown();
+            return code;
+        },
     }
 }
 
@@ -5034,7 +5094,7 @@ pub fn runWasmTerminal(init: std.process.Init) !void {
     }
 }
 
-pub fn main(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) callconv(.c) c_int {
+fn posixMain(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) callconv(.c) c_int {
     // First, so a key fd is never readable by another process while fx starts.
     app_control_runtime.protectBeforeStart(c_argc, c_argv);
     // fx exports its own C main, so Zig's start code does not set up the signal stack or the segfault handler.
@@ -5233,12 +5293,7 @@ fn runNonBenchmark(raw_args: []const [*:0]const u8, raw_env: RawEnviron, cli_arg
         try writeStderrFast("fx: FX_AUTH_MODE must be local or host-managed\n");
         exitFast(1);
     };
-    const cfg = if (cli_args.len == 0)
-        emptyEntryConfig(auth_mode)
-    else if (needsFullEntryConfig(cli_args))
-        fullEntryConfig(auth_mode)
-    else
-        localEntryConfig(auth_mode);
+    const cfg = entryConfig(auth_mode, cli_args);
 
     var early_threaded: ?std.Io.Threaded = null;
     defer if (early_threaded) |*threaded| threaded.deinit();
@@ -5280,6 +5335,12 @@ fn runNonBenchmark(raw_args: []const [*:0]const u8, raw_env: RawEnviron, cli_arg
             exitFast(code);
         },
     }
+}
+
+fn entryConfig(auth_mode: credentials.AuthMode, cli_args: []const [:0]const u8) app_entry_runtime.Config {
+    if (cli_args.len == 0) return emptyEntryConfig(auth_mode);
+    if (needsFullEntryConfig(cli_args)) return fullEntryConfig(auth_mode);
+    return localEntryConfig(auth_mode);
 }
 
 fn rawArgs(c_argc: c_int, c_argv: [*][*:0]c_char) []const [*:0]const u8 {
@@ -5882,9 +5943,9 @@ fn fullEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
         .gateway_chat_url = builtin_gateway.default_chat_url,
         .gateway_provider = native_gateway_provider,
         .provider_set = builtin_providers.native,
-        .process_provider = shell_process_provider.provider,
+        .process_provider = cli_process_provider,
         .url_opener = url_opener.native_opener,
-        .secret_store = native_host.secret_store,
+        .secret_store = cli_secret_store,
         .prompt_policy = builtin_context.prompt_policy,
         .skill_root_policy = builtin_skills.root_policy,
         .ignored_list_entries = &ignored_list_entries,
@@ -5897,10 +5958,10 @@ fn fullEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
         .max_history_turns = max_history_turns,
         .context_registry = default_context_registry,
         .mode_registry = builtin_modes.registry,
-        .tool_set = builtin_tools.advertisement_set,
+        .tool_set = cli_tool_set,
         .inspect_mcp_profile_config = builtin_mcp.inspectProfileConfig,
         .inspect_mcp_local_config = builtin_mcp.inspectLocalConfig,
-        .load_mcp_host = builtin_mcp.loadHost,
+        .load_mcp_host = if (host_target.is_windows) null else builtin_mcp.loadHost,
         .acp_runner = .{ .run_fn = runAcpServer },
     };
 }
@@ -5920,9 +5981,9 @@ fn localEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
         .gateway_chat_url = builtin_gateway.default_chat_url,
         .gateway_provider = native_gateway_provider,
         .provider_set = builtin_providers.native,
-        .process_provider = shell_process_provider.provider,
+        .process_provider = cli_process_provider,
         .url_opener = url_opener.native_opener,
-        .secret_store = native_host.secret_store,
+        .secret_store = cli_secret_store,
         .prompt_policy = .{ .system_prompt = "" },
         .skill_root_policy = builtin_skills.root_policy,
         .ignored_list_entries = &.{},
@@ -5935,10 +5996,10 @@ fn localEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
         .max_history_turns = 0,
         .context_registry = default_context_registry,
         .mode_registry = builtin_modes.registry,
-        .tool_set = builtin_tools.advertisement_set,
+        .tool_set = cli_tool_set,
         .inspect_mcp_profile_config = builtin_mcp.inspectProfileConfig,
         .inspect_mcp_local_config = builtin_mcp.inspectLocalConfig,
-        .load_mcp_host = builtin_mcp.loadHost,
+        .load_mcp_host = if (host_target.is_windows) null else builtin_mcp.loadHost,
         .acp_runner = .{ .run_fn = runAcpServer },
     };
 }
@@ -5958,9 +6019,9 @@ fn emptyEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
         .gateway_chat_url = "",
         .gateway_provider = native_gateway_provider,
         .provider_set = builtin_providers.native,
-        .process_provider = shell_process_provider.provider,
+        .process_provider = cli_process_provider,
         .url_opener = url_opener.native_opener,
-        .secret_store = native_host.secret_store,
+        .secret_store = cli_secret_store,
         .prompt_policy = .{ .system_prompt = "" },
         .skill_root_policy = builtin_skills.root_policy,
         .ignored_list_entries = &.{},
@@ -5973,15 +6034,16 @@ fn emptyEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
         .max_history_turns = 0,
         .context_registry = default_context_registry,
         .mode_registry = builtin_modes.registry,
-        .tool_set = builtin_tools.advertisement_set,
+        .tool_set = cli_tool_set,
         .inspect_mcp_profile_config = builtin_mcp.inspectProfileConfig,
         .inspect_mcp_local_config = builtin_mcp.inspectLocalConfig,
-        .load_mcp_host = builtin_mcp.loadHost,
+        .load_mcp_host = if (host_target.is_windows) null else builtin_mcp.loadHost,
         .acp_runner = .{ .run_fn = runAcpServer },
     };
 }
 
 fn runAcpServer(_: ?*anyopaque, alloc: Allocator, cfg: acp_runner.Config) anyerror!void {
+    if (comptime builtin.target.os.tag == .windows) return error.OperationUnsupported;
     // Only the `fx acp` command installs the signal handlers. The libfx addon starts the server through
     // `acp_server.runWithTransport` (napi_core_main.zig) and never reaches this function (R1.4, R3.9).
     // SIGTERM, SIGHUP, and SIGINT close fx: the closer saves every request in flight marked clean, then

@@ -23,12 +23,12 @@ const max_key_file_bytes: usize = 8 * 1024;
 
 /// Names the store `save` writes to, for the success line.
 pub fn backendLabel() []const u8 {
-    if (comptime host_target.is_wasm) return "unsupported store";
+    if (comptime host_target.is_wasm or host_target.is_windows) return "unsupported store";
     return "profile file";
 }
 
 pub fn presence() host.SecretStorePresence {
-    if (comptime host_target.is_wasm) return .missing;
+    if (comptime host_target.is_wasm or host_target.is_windows) return .missing;
     const home = io_mod.homeDir() orelse return .unavailable;
     var home_dir = std.Io.Dir.openDirAbsolute(io_mod.getIo(), profile_paths.rootParent(home), .{}) catch
         return .unavailable;
@@ -65,7 +65,7 @@ pub fn presence() host.SecretStorePresence {
 
 /// Caller owns the returned slice and must zero and free it with `secret.zeroAndFree`.
 pub fn load(alloc: Allocator) host.SecretStoreLoadError!?[]u8 {
-    if (comptime host_target.is_wasm) return null;
+    if (comptime host_target.is_wasm or host_target.is_windows) return null;
     const home = io_mod.homeDir() orelse {
         debug_trace.logf("freeai_api_key", "load failed step=home err=HomeNotSet", .{});
         return error.StoredKeyUnreadable;
@@ -125,7 +125,7 @@ fn loadFromDir(alloc: Allocator, fx_dir: *std.Io.Dir) host.SecretStoreLoadError!
 }
 
 pub fn save(alloc: Allocator, value: []const u8) host.SecretStoreWriteError!void {
-    if (comptime host_target.is_wasm) return error.StoredKeyWriteFailed;
+    if (comptime host_target.is_wasm or host_target.is_windows) return error.StoredKeyWriteFailed;
     // A pasted key often carries a newline or spaces; loads trim the same way,
     // so a key that is only whitespace would save but never load.
     const key = std.mem.trim(u8, value, " \t\r\n");
@@ -135,7 +135,7 @@ pub fn save(alloc: Allocator, value: []const u8) host.SecretStoreWriteError!void
 }
 
 pub fn delete() host.SecretStoreWriteError!bool {
-    if (comptime host_target.is_wasm) return false;
+    if (comptime host_target.is_wasm or host_target.is_windows) return false;
     const home = io_mod.homeDir() orelse return writeFailed("home", error.HomeNotSet);
     var home_dir = std.Io.Dir.openDirAbsolute(io_mod.getIo(), profile_paths.rootParent(home), .{}) catch |err| switch (err) {
         error.FileNotFound => return false,

@@ -831,9 +831,7 @@ fn stopMcpStoreInput(
     pid: std.posix.pid_t,
 ) void {
     watch.stop(select.io);
-    std.posix.kill(pid, .KILL) catch |err| {
-        debug_trace.logf("keychain", "store write kill failed err={s}", .{@errorName(err)});
-    };
+    killKeychainChild(pid, "store write");
     while (select.cancel()) |_| {}
 }
 
@@ -857,11 +855,23 @@ fn abandonMcpStore(
         .watch => {},
     };
     if (reaped) return;
-    std.posix.kill(pid, .KILL) catch |err| {
-        debug_trace.logf("keychain", "store abandon kill failed err={s}", .{@errorName(err)});
-    };
-    while (std.c.waitpid(pid, null, 0) == -1) {
-        if (std.posix.errno(-1) != .INTR) break;
+    if (comptime @import("builtin").target.os.tag == .windows) {
+        return;
+    } else {
+        killKeychainChild(pid, "store abandon");
+        while (std.c.waitpid(pid, null, 0) == -1) {
+            if (std.posix.errno(-1) != .INTR) break;
+        }
+    }
+}
+
+fn killKeychainChild(pid: std.posix.pid_t, context: []const u8) void {
+    if (comptime @import("builtin").target.os.tag == .windows) {
+        debug_trace.logf("keychain", "{s} child termination is unavailable on Windows", .{context});
+    } else {
+        std.posix.kill(pid, .KILL) catch |err| {
+            debug_trace.logf("keychain", "{s} child kill failed err={s}", .{ context, @errorName(err) });
+        };
     }
 }
 

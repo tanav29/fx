@@ -108,6 +108,7 @@ const mcp_call_capability = @import("../tool_bridge/tool_bridge.zig").capability
 const mcp_call_bridge = @import("../tool_bridge/tool_bridge.zig").bridge;
 const sandbox_policy = @import("../runner/runner.zig");
 const host_target = @import("../hosts/target.zig");
+const runtime_profile = @import("../hosts/runtime_profile.zig");
 const tool_set_contract = @import("../tooling/tool_set.zig");
 const web_fetch_runtime = @import("../tooling/web_fetch_runtime.zig");
 const web_search_runtime = @import("../tooling/web_search_runtime.zig");
@@ -836,8 +837,8 @@ const AskContext = struct {
     ephemeral_command_replay: command_replay_store.EphemeralStore,
     subagent_host: ?*subagent_tool_host.Runtime = null,
     loaded_skills: skill_loading.LoadedSkills = .{},
-    v2_store: ?session_adapter.Store = null,
-    v2: ?*session_adapter.Session = null,
+    v2_store: if (runtime_profile.host.durable_sessions) ?session_adapter.Store else ?noreturn = null,
+    v2: if (runtime_profile.host.durable_sessions) ?*session_adapter.Session else ?noreturn = null,
     /// The v2 parent's children (D22), borrowed by `subagent_host`.
     v2_children: ?*subagent_child_state.V2Children = null,
     /// A resumed v2 session's preferences; `model` borrows from here.
@@ -924,7 +925,7 @@ const AskContext = struct {
     lifecycle_runtime: hooks.Runtime,
     lifecycle_view: hooks.RuntimeView,
     /// The user's hooks runtime for this run, or null when hooks are off.
-    user_hooks: ?hooks_host.Runtime = null,
+    user_hooks: if (runtime_profile.host.hooks) ?hooks_host.Runtime else ?noreturn = null,
     active_turn_id: u64 = 0,
     /// The turn of this `fx ask` process, set once at its start. Mail turns that
     /// follow run under it too (the known U4 gap).
@@ -1719,6 +1720,16 @@ fn runWithDeps(alloc: Allocator, args: []const [:0]const u8, cfg: Config, deps: 
     };
     defer options.deinit(alloc);
 
+    if (comptime host_target.is_windows) {
+        if (!options.no_save) {
+            if (!options.json_output) try deps.write_stderr(deps.stderr_ctx, "fx ask: saved sessions are unavailable on Windows. Use --no-save.\n");
+            if (options.json_output or options.stream_events) {
+                try writeErrorResultOutput(alloc, deps, options.stream_events, "SessionPersistenceUnavailable", 2);
+            }
+            return 2;
+        }
+    }
+
     return runWithParsedOptions(alloc, &options, cfg, deps, &interrupt_scope) catch |err| {
         traceDroppedStreamResult(options.stream_events, err);
         return err;
@@ -2302,7 +2313,7 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
     ctx.permission_rules = try takeCorePermissionRules(alloc, &startup);
     ctx.context_enabled = startup.context_enabled;
     ctx.workspace_capture = startup.workspace_capture;
-    ctx.user_hooks = hooks_host.Runtime.init(std.heap.c_allocator, .{
+    if (comptime runtime_profile.host.hooks) ctx.user_hooks = hooks_host.Runtime.init(std.heap.c_allocator, .{
         .enabled = startup.experimental_hooks,
         .home = io_mod.homeDir(),
         .workspace_root = ctx.workspace_root,
@@ -2310,11 +2321,11 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
         debug_trace.logf("hooks", "could not start hooks: {s}", .{@errorName(err)});
         break :blk null;
     };
-    if (comptime !host_target.is_wasm) {
+    if (comptime runtime_profile.host.hooks) {
         if (startup.sandbox_execution) ctx.sandbox_policy = sandbox_policy.loadForProcess(alloc);
     }
     ctx.session.setConversationLanguageFromUserMessage(owned_prompt);
-    if (options.save_session) {
+    if (runtime_profile.host.durable_sessions and options.save_session) {
         try ctx.checkCancellation();
         try options.deps.initialize_session_stores(&ctx);
         try ctx.checkCancellation();
@@ -2615,7 +2626,7 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
     }
 
     try ctx.checkCancellation();
-    if (options.deps.load_mcp_host) |load_host| {
+    if (if (comptime runtime_profile.host.mcp) options.deps.load_mcp_host else null) |load_host| {
         ctx.mcp_host = try load_host(alloc, startup.workspace_root, ctx.toolRegistry(), .{ .questions = ctx.mcp_elicitation_capabilities });
         if (ctx.mcp_host) |h| try reportUnapprovedMcpServers(&ctx, h);
     }
@@ -5829,6 +5840,7 @@ fn loadStartupStateDefault(
 }
 
 fn initializeSessionStoresDefault(ctx: *AskContext) !void {
+    if (comptime !runtime_profile.host.durable_sessions) return error.SessionPersistenceUnavailable;
     try ctx.initializeSessionStores();
 }
 
@@ -5861,10 +5873,10 @@ fn promptRealPermissionApproval(
     var read_buf: [256]u8 = undefined;
     var reader = std.Io.File.stdin().reader(zio, &read_buf);
     const line = reader.interface.takeDelimiter('\n') catch |err| {
-        if (terminal_hangup.lineReadGone(std.posix.STDIN_FILENO, err, reader.err)) return error.TerminalHungUp;
+        if (terminal_hangup.lineReadGone(std.Io.File.stdin().handle, err, reader.err)) return error.TerminalHungUp;
         return .deny;
     };
-    if (line == null and terminal_hangup.terminalInputGone(std.posix.STDIN_FILENO)) return error.TerminalHungUp;
+    if (line == null and terminal_hangup.terminalInputGone(std.Io.File.stdin().handle)) return error.TerminalHungUp;
     const answer = std.mem.trim(u8, line orelse "", " \t\r\n");
     if (answer.len == 1 and (answer[0] == 'y' or answer[0] == 'Y')) return .approve;
     return .deny;
@@ -5880,10 +5892,11 @@ fn realStdinIsTty(_: ?*anyopaque) bool {
 
 fn realStdinHungUp(_: ?*anyopaque) bool {
     if (comptime host_target.is_wasm) return false;
-    return terminal_hangup.terminalHungUp(std.posix.STDIN_FILENO);
+    return terminal_hangup.terminalHungUp(std.Io.File.stdin().handle);
 }
 
 fn realStdoutIsTty(_: ?*anyopaque) bool {
+    if (comptime std_builtin.target.os.tag == .windows) return false;
     return std.Io.File.stdout().isTty(io_mod.getIo()) catch false;
 }
 
@@ -5900,13 +5913,13 @@ fn classifyRealOutputError(fd: std.posix.fd_t, err: anyerror, fallback: anyerror
 fn writeRealStdout(_: ?*anyopaque, text: []const u8) !void {
     std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text) catch |err| {
         debug_trace.logf("core", "ask output write failed err={s}", .{@errorName(err)});
-        return classifyRealOutputError(std.posix.STDOUT_FILENO, err, error.OutputWriteFailed);
+        return classifyRealOutputError(std.Io.File.stdout().handle, err, error.OutputWriteFailed);
     };
 }
 
 fn writeRealStderr(_: ?*anyopaque, text: []const u8) !void {
     std.Io.File.stderr().writeStreamingAll(io_mod.getIo(), text) catch |err| {
-        return classifyRealOutputError(std.posix.STDERR_FILENO, err, err);
+        return classifyRealOutputError(std.Io.File.stderr().handle, err, err);
     };
 }
 

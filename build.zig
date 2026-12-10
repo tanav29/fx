@@ -97,7 +97,8 @@ pub fn build(b: *std.Build) void {
             // A sanitized build keeps its frame pointers and symbols, so race
             // reports show whole stacks and name the code.
             .omit_frame_pointer = !sanitize_thread,
-            .unwind_tables = .none,
+            // MinGW's startup and thread code uses SEH directives.
+            .unwind_tables = if (target.result.os.tag == .windows) .async else .none,
             .error_tracing = false,
             .strip = optimize != .debug and !sanitize_thread,
             .sanitize_thread = sanitize_thread,
@@ -132,7 +133,8 @@ pub fn build(b: *std.Build) void {
     // Tests launch the installed fx binary, and the session boundary test
     // walks the source tree.
     const test_paths = b.addOptions();
-    test_paths.addOptionPathUntracked("product_exe", b.graph.path(.install_bin, "fx"));
+    const product_name = if (target.result.os.tag == .windows) "fx.exe" else "fx";
+    test_paths.addOptionPathUntracked("product_exe", b.graph.path(.install_bin, product_name));
     test_paths.addOptionPathUntracked("source_root", b.path("src"));
     const test_paths_module = test_paths.createModule();
     exe.root_module.addImport("test_paths", test_paths_module);

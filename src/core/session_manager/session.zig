@@ -2914,8 +2914,13 @@ pub const LockStatus = union(enum) {
 };
 
 fn currentPid() i64 {
-    if (comptime builtin.target.os.tag == .wasi or builtin.target.os.tag == .freestanding) return 0;
-    return std.c.getpid();
+    if (comptime builtin.target.os.tag == .wasi or builtin.target.os.tag == .freestanding) {
+        return 0;
+    } else if (comptime builtin.target.os.tag == .windows) {
+        return std.os.windows.GetCurrentProcessId();
+    } else {
+        return std.c.getpid();
+    }
 }
 
 /// Whether another process has session `id_` open for writing, and its PID

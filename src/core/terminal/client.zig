@@ -731,7 +731,10 @@ pub const Runtime = struct {
         const home = self.profile_home orelse io_mod.homeDir() orelse
             return error.HomeNotSet;
 
-        const pid = std.c.getpid();
+        const pid: i32 = if (builtin.target.os.tag == .windows)
+            @intCast(std.os.windows.GetCurrentProcessId())
+        else
+            std.c.getpid();
         var pid_buffer: [32]u8 = undefined;
         const pid_text = try fmt_rt.bufPrint(&pid_buffer, "{d}", .{pid});
         const token = try self.process_provider.captureToken(alloc, pid_text);

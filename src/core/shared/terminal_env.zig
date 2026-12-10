@@ -46,12 +46,20 @@ pub fn stdoutIsTerminal() bool {
 /// The width of the terminal stdout writes to, in columns; null when stdout
 /// is not a terminal or the terminal does not say.
 pub fn stdoutColumns() ?usize {
-    return terminalColumns(std.posix.STDOUT_FILENO);
+    if (comptime builtin.target.os.tag == .windows) {
+        return null;
+    } else {
+        return terminalColumns(std.posix.STDOUT_FILENO);
+    }
 }
 
 /// `stdoutColumns`, for the terminal stderr writes to.
 pub fn stderrColumns() ?usize {
-    return terminalColumns(std.posix.STDERR_FILENO);
+    if (comptime builtin.target.os.tag == .windows) {
+        return null;
+    } else {
+        return terminalColumns(std.posix.STDERR_FILENO);
+    }
 }
 
 fn terminalColumns(fd: std.posix.fd_t) ?usize {

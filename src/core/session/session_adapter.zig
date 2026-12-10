@@ -229,8 +229,13 @@ fn traceWiring(comptime action: []const u8, session_id: []const u8, comptime det
 }
 
 fn processId() i64 {
-    if (comptime builtin.target.os.tag == .wasi) return 0;
-    return std.c.getpid();
+    if (comptime builtin.target.os.tag == .wasi) {
+        return 0;
+    } else if (comptime builtin.target.os.tag == .windows) {
+        return std.os.windows.GetCurrentProcessId();
+    } else {
+        return std.c.getpid();
+    }
 }
 
 // ---------------------------------------------------------------------------

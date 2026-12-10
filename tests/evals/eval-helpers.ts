@@ -130,7 +130,8 @@ export function cleanupWorkDir(dir: string): void {
 
 export function createIsolatedTestHome(): string {
   // Keep test homes under /tmp so the MCP owner socket stays within macOS's 103-byte Unix address limit.
-  return mkdtempSync(join("/tmp", TEST_HOME_PREFIX));
+  const root = process.platform === "win32" ? tmpdir() : "/tmp";
+  return mkdtempSync(join(root, TEST_HOME_PREFIX));
 }
 
 export function cleanupIsolatedTestHome(home: string): void {

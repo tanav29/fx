@@ -84,7 +84,24 @@ pub const wasm = Profile{
     .js_host_workspace = true,
 };
 
-pub const host: Profile = if (host_target.is_wasm) wasm else native;
+const windows = init: {
+    var profile = native;
+    profile.durable_sessions = false;
+    profile.profile_usage = false;
+    profile.native_auth = false;
+    profile.file_index = false;
+    profile.mcp = false;
+    profile.hooks = false;
+    profile.mods = false;
+    profile.subagents = false;
+    profile.auto_upgrade = false;
+    profile.tools = false;
+    profile.clipboard = false;
+    profile.url_opening = false;
+    break :init profile;
+};
+
+pub const host: Profile = if (host_target.is_wasm) wasm else if (host_target.is_windows) windows else native;
 
 test "apps without a host profile retain native capabilities" {
     const App = struct {};

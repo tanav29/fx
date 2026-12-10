@@ -481,27 +481,29 @@ pub const Store = struct {
         };
         errdefer durable_home.close(zio);
 
-        if (mode == .writable) {
-            durable_home.setPermissions(zio, std.Io.File.Permissions.fromMode(0o700)) catch {
-                return error.PrivateStatePermissionsUnsupported;
-            };
-        }
         const stat = try durable_home.stat(zio);
         if (stat.kind != .directory) return error.DurablePathUnsafe;
-        var durable_mode = stat.permissions.toMode() & 0o777;
-        if (mode == .writable and durable_mode != 0o700) {
-            return error.PrivateStatePermissionsUnsupported;
-        }
         var tightened_home = false;
-        if (mode == .read_only and tighten and io_mod.othersCanWrite(.fromMode(durable_mode))) {
-            durable_home.setPermissions(zio, io_mod.withoutOthersWrite(.fromMode(durable_mode))) catch {
+        if (comptime !host_target.is_windows) {
+            if (mode == .writable) {
+                durable_home.setPermissions(zio, std.Io.File.Permissions.fromMode(0o700)) catch {
+                    return error.PrivateStatePermissionsUnsupported;
+                };
+            }
+            var durable_mode = (try durable_home.stat(zio)).permissions.toMode() & 0o777;
+            if (mode == .writable and durable_mode != 0o700) {
                 return error.PrivateStatePermissionsUnsupported;
-            };
-            durable_mode = (try durable_home.stat(zio)).permissions.toMode() & 0o777;
-            tightened_home = true;
-        }
-        if (mode == .read_only and io_mod.othersCanWrite(.fromMode(durable_mode))) {
-            return error.PrivateStatePermissionsUnsupported;
+            }
+            if (mode == .read_only and tighten and io_mod.othersCanWrite(.fromMode(durable_mode))) {
+                durable_home.setPermissions(zio, io_mod.withoutOthersWrite(.fromMode(durable_mode))) catch {
+                    return error.PrivateStatePermissionsUnsupported;
+                };
+                durable_mode = (try durable_home.stat(zio)).permissions.toMode() & 0o777;
+                tightened_home = true;
+            }
+            if (mode == .read_only and io_mod.othersCanWrite(.fromMode(durable_mode))) {
+                return error.PrivateStatePermissionsUnsupported;
+            }
         }
 
         return .{
@@ -855,27 +857,29 @@ pub const Store = struct {
 
         const stat = try file.stat(zio);
         try io_mod.verifyOpenedRegularFile(stat, open_mode);
-        if (self.mode == .writable) {
-            file.setPermissions(zio, std.Io.File.Permissions.fromMode(0o600)) catch {
+        if (comptime !host_target.is_windows) {
+            if (self.mode == .writable) {
+                file.setPermissions(zio, std.Io.File.Permissions.fromMode(0o600)) catch {
+                    return error.PrivateStatePermissionsUnsupported;
+                };
+            }
+            const verified_stat = if (self.mode == .writable) try file.stat(zio) else stat;
+            var primary_mode = verified_stat.permissions.toMode() & 0o777;
+            if (self.mode == .writable and primary_mode != 0o600) {
                 return error.PrivateStatePermissionsUnsupported;
-            };
-        }
-        const verified_stat = if (self.mode == .writable) try file.stat(zio) else stat;
-        var primary_mode = verified_stat.permissions.toMode() & 0o777;
-        if (self.mode == .writable and primary_mode != 0o600) {
-            return error.PrivateStatePermissionsUnsupported;
-        }
-        if (self.mode == .read_only and self.tighten_loose_modes and io_mod.othersCanWrite(.fromMode(primary_mode))) {
-            file.setPermissions(zio, io_mod.withoutOthersWrite(.fromMode(primary_mode))) catch {
+            }
+            if (self.mode == .read_only and self.tighten_loose_modes and io_mod.othersCanWrite(.fromMode(primary_mode))) {
+                file.setPermissions(zio, io_mod.withoutOthersWrite(.fromMode(primary_mode))) catch {
+                    return error.PrivateStatePermissionsUnsupported;
+                };
+                primary_mode = (try file.stat(zio)).permissions.toMode() & 0o777;
+                self.tightened.settings = true;
+            }
+            if (self.mode == .read_only and io_mod.othersCanWrite(.fromMode(primary_mode))) {
                 return error.PrivateStatePermissionsUnsupported;
-            };
-            primary_mode = (try file.stat(zio)).permissions.toMode() & 0o777;
-            self.tightened.settings = true;
+            }
         }
-        if (self.mode == .read_only and io_mod.othersCanWrite(.fromMode(primary_mode))) {
-            return error.PrivateStatePermissionsUnsupported;
-        }
-        if (verified_stat.size > max_settings_bytes) return .oversized;
+        if (stat.size > max_settings_bytes) return .oversized;
         return .{ .bytes = try io_mod.readFileToEnd(alloc, &file, max_settings_bytes + 1) };
     }
 
@@ -3917,7 +3921,8 @@ test "missing user settings is created through private durable commit" {
     var outcome = try store.applyUserPatch(alloc, .{ .fast_mode = false });
     defer outcome.deinit(alloc);
     const stat = try store.primaryStatForTest();
-    try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), stat.permissions.toMode() & 0o777);
+    const expected_file_mode: std.posix.mode_t = if (host_target.is_windows) 0o666 else 0o600;
+    try std.testing.expectEqual(expected_file_mode, stat.permissions.toMode() & 0o777);
 }
 
 test "invalid primary is not replaced by backup or mutation" {

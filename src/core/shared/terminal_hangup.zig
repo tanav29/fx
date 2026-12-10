@@ -96,6 +96,10 @@ fn isCharacterDeviceMode(mode: u32) bool {
 
 /// Whether `fd` is a terminal now. A descriptor that stopped being one fails isatty.
 fn fdIsTerminal(fd: std.posix.fd_t) bool {
+    if (comptime builtin.target.os.tag == .windows) {
+        const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+        return file.isTty(io_mod.getIo()) catch false;
+    }
     return std.c.isatty(fd) != 0;
 }
 
@@ -111,7 +115,7 @@ pub fn terminalGone(fd: std.posix.fd_t, err: anyerror) bool {
 /// polled a hang-up with no read error. Such input is not an EIO, so a
 /// descriptor that is not a terminal is not gone from it alone.
 fn goneCheck(fd: std.posix.fd_t, eio_failure: bool) bool {
-    if (comptime builtin.target.os.tag == .wasi) return false;
+    if (comptime builtin.target.os.tag == .wasi or builtin.target.os.tag == .windows) return false;
     // A descriptor that cannot be stat'ed is closed or revoked, so no terminal is left to hang up.
     const mode = fdMode(fd) orelse return true;
     var seen: Gathered = .{ .character_device = isCharacterDeviceMode(mode), .eio_failure = eio_failure };
@@ -171,7 +175,7 @@ pub fn requireTerminals(in_fd: std.posix.fd_t, out_fd: std.posix.fd_t) error{ No
     if (comptime builtin.target.os.tag == .linux) {
         if (!in_is_terminal and terminalHungUp(in_fd)) return error.TerminalHungUp;
         if (!out_is_terminal and terminalHungUp(out_fd)) return error.TerminalHungUp;
-    } else if (comptime builtin.target.os.tag != .wasi) {
+    } else if (comptime builtin.target.os.tag != .wasi and builtin.target.os.tag != .windows) {
         if (in_is_terminal and (pollGoneFlags(in_fd) catch false)) return error.TerminalHungUp;
         if (out_is_terminal and (pollGoneFlags(out_fd) catch false)) return error.TerminalHungUp;
     }
@@ -184,6 +188,7 @@ pub fn requireTerminals(in_fd: std.posix.fd_t, out_fd: std.posix.fd_t) error{ No
 /// is not /dev/null. A closed descriptor is never a hang-up. Other systems still
 /// call such a pty a terminal, so they poll only one that is.
 pub fn terminalHungUp(fd: std.posix.fd_t) bool {
+    if (comptime builtin.target.os.tag == .windows) return false;
     const is_terminal = fdIsTerminal(fd);
     if (comptime builtin.target.os.tag == .linux) {
         if (is_terminal) return false;

@@ -397,7 +397,7 @@ pub const Record = struct {
             return error.InvalidTerminalRecord;
         }
         if (self.takeover_owner_pid) |pid| {
-            _ = std.fmt.parseInt(std.posix.pid_t, pid, 10) catch
+            _ = std.fmt.parseInt(i32, pid, 10) catch
                 return error.InvalidTerminalRecord;
             _ = process_identity.ProcessInstanceToken.parse(
                 self.takeover_owner_process_token.?,
@@ -1410,7 +1410,7 @@ pub const max_owner_identity_bytes = owner_identity_prefix.len +
 pub fn formatOwnerIdentity(
     buffer: []u8,
     instance_hex: []const u8,
-    pid: std.posix.pid_t,
+    pid: i32,
     token: process_identity.ProcessInstanceToken,
 ) error{ NoSpaceLeft, InvalidOwnerIdentity }![]const u8 {
     if (instance_hex.len != owner_instance_hex_len) return error.InvalidOwnerIdentity;

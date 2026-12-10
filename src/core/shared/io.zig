@@ -1295,8 +1295,11 @@ pub fn absolutePath(value: ?[]const u8) ?[]const u8 {
 /// The environment array libc holds now, valid only until the process next
 /// changes its environment.
 fn liveLibcEnviron() ?RawEnviron {
-    if (comptime !builtin.link_libc) return null;
-    return @ptrCast(std.c.environ);
+    if (comptime builtin.target.os.tag == .windows or !builtin.link_libc) {
+        return null;
+    } else {
+        return @ptrCast(std.c.environ);
+    }
 }
 
 /// What fx tells the user when `homeDir` returns null, after a prefix such as
@@ -1310,9 +1313,13 @@ pub const no_home_dir_reason = "HOME is not set to an absolute path";
 /// inherit `HOME` unchanged.
 pub fn homeDir() ?[]const u8 {
     // With HOME unset, FX_HOME alone names fx's files, so its parent serves.
-    const home = getenv("HOME") orelse return profile_paths.fxHomeParent();
+    const home = homeEnvironmentPath() orelse return profile_paths.fxHomeParent();
     if (!std.Io.Dir.path.isAbsolute(home)) return profile_paths.fxHomeParent();
     return home;
+}
+
+pub fn homeEnvironmentPath() ?[]const u8 {
+    return getenv("HOME") orelse if (comptime builtin.target.os.tag == .windows) getenv("USERPROFILE") else null;
 }
 
 pub fn e2eFailIfDurableMutationAttempted() void {
@@ -1510,7 +1517,7 @@ pub fn writeFileAtomic(alloc: std.mem.Allocator, path: []const u8, text: []const
     e2eFailIfDurableMutationAttempted();
     const maybe_existing_permissions = existingFilePermissions(path);
     if (maybe_existing_permissions) |existing_permissions| {
-        if (existing_permissions.toMode() & 0o222 == 0) return error.AccessDenied;
+        if (hasNoWritePermissions(existing_permissions)) return error.AccessDenied;
     }
     const permissions = maybe_existing_permissions orelse .default_file;
     const temp_path = try alloc.print("{s}.tmp.{d}", .{ path, nanoTimestamp() });
@@ -1532,6 +1539,11 @@ pub fn writeFileAtomic(alloc: std.mem.Allocator, path: []const u8, text: []const
 
 const private_dir_permissions = std.Io.File.Permissions.fromMode(0o700);
 const private_file_permissions = std.Io.File.Permissions.fromMode(0o600);
+
+fn hasNoWritePermissions(permissions: std.Io.File.Permissions) bool {
+    if (comptime builtin.target.os.tag == .windows) return permissions.readOnly();
+    return permissions.toMode() & 0o222 == 0;
+}
 
 pub const VerifiedDir = struct {
     dir: std.Io.Dir,
@@ -1604,12 +1616,14 @@ fn validateRelativeLeaf(name: []const u8) !void {
 }
 
 fn verifyPrivateRegularFile(file: std.Io.File) !void {
+    if (comptime builtin.target.os.tag == .windows) return error.PrivateStatePermissionsUnsupported;
     const stat = try file.stat(getIo());
     if (stat.kind != .file or stat.nlink != 1) return error.DurablePathUnsafe;
     if (stat.permissions.toMode() & 0o777 != 0o600) return error.PrivateStatePermissionsUnsupported;
 }
 
 fn verifyPrivateDirectory(dir: std.Io.Dir) !void {
+    if (comptime builtin.target.os.tag == .windows) return error.PrivateStatePermissionsUnsupported;
     const stat = try dir.stat(getIo());
     if (stat.kind != .directory) return error.DurablePathUnsafe;
     if (stat.permissions.toMode() & 0o777 != 0o700) return error.PrivateStatePermissionsUnsupported;
@@ -1634,6 +1648,7 @@ pub fn syncVerifiedDir(dir: std.Io.Dir) !void {
 }
 
 fn openOrCreateVerifiedPrivateChild(parent: std.Io.Dir, name: []const u8) !VerifiedDir {
+    if (comptime builtin.target.os.tag == .windows) return error.PrivateStatePermissionsUnsupported;
     e2eFailIfDurableMutationAttempted();
     try validateRelativeLeaf(name);
     const zio = getIo();
@@ -1773,9 +1788,12 @@ pub fn durableReplaceVerifiedWithOps(
     defer file.close(getIo());
 
     file.setPermissions(getIo(), private_file_permissions) catch return error.PrivateStatePermissionsUnsupported;
-    verifyPrivateRegularFile(file) catch |err| switch (err) {
-        error.DurablePathUnsafe, error.PrivateStatePermissionsUnsupported => return err,
-        else => return preRenameFailed(ops, err),
+    verifyPrivateRegularFile(file) catch |err| {
+        if (comptime builtin.target.os.tag == .windows) return err;
+        return switch (err) {
+            error.DurablePathUnsafe, error.PrivateStatePermissionsUnsupported => return err,
+            else => return preRenameFailed(ops, err),
+        };
     };
     file.writeStreamingAll(getIo(), bytes) catch |err| return preRenameFailed(ops, err);
     ops.sync_file(ops.ctx, file) catch |err| return preRenameFailed(ops, err);
@@ -1980,7 +1998,7 @@ pub fn copyFileAtomic(alloc: std.mem.Allocator, source_path: []const u8, dest_pa
 
     const stat = try source.stat(zio);
     if (existingFilePermissions(dest_path)) |existing_permissions| {
-        if (existing_permissions.toMode() & 0o222 == 0) return error.AccessDenied;
+        if (hasNoWritePermissions(existing_permissions)) return error.AccessDenied;
     }
 
     const temp_path = try alloc.print("{s}.tmp.{d}", .{ dest_path, nanoTimestamp() });
@@ -2165,8 +2183,13 @@ const tciflush: c_int = if (builtin.target.os.tag == .linux) 0 else 1;
 extern "c" fn tcflush(fd: c_int, queue_selector: c_int) c_int;
 
 fn dropUnreadInputErrno(fd: std.posix.fd_t) std.posix.E {
-    if (builtin.target.os.tag == .linux) return std.os.linux.errno(std.os.linux.ioctl(fd, std.os.linux.T.CFLSH, @intCast(tciflush)));
-    return std.posix.errno(tcflush(fd, tciflush));
+    if (comptime builtin.target.os.tag == .windows) {
+        return .INVAL;
+    } else if (comptime builtin.target.os.tag == .linux) {
+        return std.os.linux.errno(std.os.linux.ioctl(fd, std.os.linux.T.CFLSH, @intCast(tciflush)));
+    } else {
+        return std.posix.errno(tcflush(fd, tciflush));
+    }
 }
 
 test "setting the terminal mode drops the input not read yet, as TCSAFLUSH did" {
@@ -2387,6 +2410,11 @@ test "realFolderAlloc resolves a link to the folder it names, and names no folde
 }
 
 pub fn realpathAlloc(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
+    if (comptime builtin.target.os.tag == .windows) {
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const len = try std.Io.Dir.cwd().realPathFile(getIo(), path, &buffer);
+        return alloc.dupe(u8, buffer[0..len]);
+    }
     var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path_z = std.mem.printSentinel(&buf, "{s}", .{path}, 0) catch return error.NameTooLong;
     var result_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -2409,7 +2437,11 @@ pub fn realpathAlloc(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
 }
 
 fn handlePathAlloc(alloc: std.mem.Allocator, handle: std.Io.File.Handle) ![]u8 {
-    if (comptime builtin.target.os.tag == .macos or builtin.target.os.tag == .ios) {
+    if (comptime builtin.target.os.tag == .windows) {
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const len = try (std.Io.File{ .handle = handle, .flags = .{ .nonblocking = false } }).realPath(getIo(), &buffer);
+        return alloc.dupe(u8, buffer[0..len]);
+    } else if (comptime builtin.target.os.tag == .macos or builtin.target.os.tag == .ios) {
         // F_GETPATH (macOS fcntl command 50): resolve filesystem path for an fd.
         var path_buf: [std.Io.Dir.max_path_bytes:0]u8 = undefined;
         const rc = std.c.fcntl(handle, @as(c_int, 50), @intFromPtr(&path_buf));
@@ -2443,7 +2475,14 @@ pub fn openedFilePathAlloc(alloc: std.mem.Allocator, file: std.Io.File) ![]u8 {
 }
 
 pub fn dirRealpathAlloc(alloc: std.mem.Allocator, dir: std.Io.Dir, sub_path: []const u8) ![]u8 {
-    if (comptime builtin.target.os.tag == .macos or builtin.target.os.tag == .ios) {
+    if (comptime builtin.target.os.tag == .windows) {
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const len = if (sub_path.len == 0)
+            try dir.realPath(getIo(), &buffer)
+        else
+            try dir.realPathFile(getIo(), sub_path, &buffer);
+        return alloc.dupe(u8, buffer[0..len]);
+    } else if (comptime builtin.target.os.tag == .macos or builtin.target.os.tag == .ios) {
         const dir_path = handlePathAlloc(alloc, dir.handle) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.FileNotFound,

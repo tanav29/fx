@@ -2907,7 +2907,11 @@ const TeamPickerKey = union(enum) {
 };
 
 fn readTeamPickerKey() !TeamPickerKey {
-    return readTeamPickerKeyFromFd(std.posix.STDIN_FILENO);
+    if (comptime builtin.target.os.tag == .windows) {
+        return error.NotATerminal;
+    } else {
+        return readTeamPickerKeyFromFd(std.posix.STDIN_FILENO);
+    }
 }
 
 fn readTeamPickerKeyFromFd(fd: std.posix.fd_t) !TeamPickerKey {
@@ -2990,11 +2994,16 @@ const TeamPickerRawMode = struct {
     active: bool = false,
 
     fn enable() !TeamPickerRawMode {
-        try terminal_hangup.requireTerminals(std.posix.STDIN_FILENO, std.posix.STDOUT_FILENO);
+        if (comptime builtin.target.os.tag == .windows) return error.NotATerminal;
+        return enablePosix();
+    }
+
+    fn enablePosix() !TeamPickerRawMode {
+        try terminal_hangup.requireTerminals(std.Io.File.stdin().handle, std.Io.File.stdout().handle);
 
         var self = TeamPickerRawMode{};
-        self.original = io_mod.tcgetattr(std.posix.STDIN_FILENO) catch |err| {
-            if (terminal_hangup.terminalInputGone(std.posix.STDIN_FILENO)) return error.TerminalHungUp;
+        self.original = io_mod.tcgetattr(std.Io.File.stdin().handle) catch |err| {
+            if (terminal_hangup.terminalInputGone(std.Io.File.stdin().handle)) return error.TerminalHungUp;
             return err;
         };
         var raw = self.original;
@@ -3027,7 +3036,9 @@ const TeamPickerRawMode = struct {
 
     fn disable(self: *TeamPickerRawMode) void {
         if (!self.active) return;
-        io_mod.setTerminalMode(std.posix.STDIN_FILENO, self.original) catch {};
+        if (comptime builtin.target.os.tag != .windows) {
+            io_mod.setTerminalMode(std.Io.File.stdin().handle, self.original) catch {};
+        }
         self.active = false;
     }
 };
@@ -3377,7 +3388,7 @@ fn readTeamLine(alloc: Allocator, file: std.Io.File, reader: *std.Io.File.Reader
 fn writeStdout(text: []const u8) !void {
     std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text) catch |err| {
         if (err == error.BrokenPipe) return error.OutputReaderGone;
-        if (terminal_hangup.terminalGone(std.posix.STDOUT_FILENO, err)) return error.TerminalHungUp;
+        if (terminal_hangup.terminalGone(std.Io.File.stdout().handle, err)) return error.TerminalHungUp;
         return err;
     };
 }

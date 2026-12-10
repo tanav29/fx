@@ -1211,7 +1211,7 @@ noinline fn writeSeconds(writer: *std.Io.Writer, ms: u32) std.Io.Writer.Error!vo
 
 /// Process exit status for a command whose terminal hung up: 128 + SIGHUP, the
 /// status a shell reports for a process SIGHUP ended. WASI has no signals, so 1.
-pub const terminal_hung_up_exit_code: u8 = if (host_target.is_wasm)
+pub const terminal_hung_up_exit_code: u8 = if (host_target.is_wasm or host_target.is_windows)
     1
 else
     128 + @as(u8, @intCast(@backingInt(std.posix.SIG.HUP)));

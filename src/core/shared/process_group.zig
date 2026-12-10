@@ -75,6 +75,7 @@ pub const Options = struct {
 /// Like `std.process.run`: the caller owns the result's `stdout` and `stderr`.
 /// Fails with `error.Canceled`, and starts no child, once fx is ending.
 pub fn run(gpa: std.mem.Allocator, io: std.Io, options: Options) std.process.RunError!std.process.RunResult {
+    if (comptime !can_start) return error.OperationUnsupported;
     const deadline = options.timeout.toDeadline(io);
     try enter(io);
     defer leave(io);
@@ -216,7 +217,7 @@ pub fn spawn(io: std.Io, options: std.process.SpawnOptions, how: How) SpawnError
 }
 
 /// wasm starts no process, and its word is too short to pack one.
-const can_start = builtin.target.os.tag != .wasi and @bitSizeOf(Word) >= 64;
+const can_start = builtin.target.os.tag != .wasi and builtin.target.os.tag != .windows and @bitSizeOf(Word) >= 64;
 
 fn spawnListed(io: std.Io, options: std.process.SpawnOptions, how: How) SpawnError!Spawned {
     const leads_group = if (options.pgid) |group| group == 0 else false;
@@ -298,6 +299,7 @@ pub const Outlives = enum {
 /// to its pid, and a reaped pid can belong to another process by then, while
 /// an unreaped zombie keeps its pid.
 pub fn spawnOutliving(io: std.Io, options: std.process.SpawnOptions, why: Outlives) std.process.SpawnError!std.process.Child {
+    if (comptime !can_start) return error.OperationUnsupported;
     try takeStart();
     defer endStart();
     debug_trace.logf("process_group", "start kind=outliving reason={s}", .{@tagName(why)});
@@ -372,6 +374,7 @@ pub fn outlivingForTest(out: *[max_outliving]std.posix.pid_t) []std.posix.pid_t 
 /// same process group, same pipes, same limits. The caller owns the
 /// result's `stdout` and `stderr`.
 pub fn runChild(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions) (std.process.RunError || error{TooManyChildren})!std.process.RunResult {
+    if (comptime !can_start) return error.OperationUnsupported;
     const spawned = try spawn(io, .{
         .exe = options.exe,
         .argv = options.argv,

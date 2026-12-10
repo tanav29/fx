@@ -1276,10 +1276,14 @@ test "each placeholder of a saved image names its file, and every other text sta
 }
 
 fn syncSnapshotDirectory(snapshot_dir: std.Io.Dir) !void {
-    io_mod.syncVerifiedDir(snapshot_dir) catch |err| switch (err) {
-        error.OperationUnsupported => {},
-        else => return err,
-    };
+    if (comptime @import("builtin").target.os.tag == .windows) {
+        return;
+    } else {
+        io_mod.syncVerifiedDir(snapshot_dir) catch |err| switch (err) {
+            error.OperationUnsupported => {},
+            else => return err,
+        };
+    }
 }
 
 fn deleteSnapshotFile(dir: std.Io.Dir, name: []const u8, reason: []const u8) void {

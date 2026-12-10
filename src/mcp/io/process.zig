@@ -639,13 +639,17 @@ pub const Process = struct {
         p.pid_lock.lockUncancelable(p.io);
         defer p.pid_lock.unlock(p.io);
         const pid = p.pid orelse return;
-        const sig: std.posix.SIG = switch (which) {
-            .term => .TERM,
-            .kill => .KILL,
-        };
-        // The whole group while its leader is unreaped, so the group id
-        // can't have been reused. If that fails, at least the server itself.
-        std.posix.kill(-pid, sig) catch std.posix.kill(pid, sig) catch {};
+        if (comptime @import("builtin").target.os.tag == .windows) {
+            return;
+        } else {
+            const sig: std.posix.SIG = switch (which) {
+                .term => .TERM,
+                .kill => .KILL,
+            };
+            // The whole group while its leader is unreaped, so the group id
+            // can't have been reused. If that fails, at least the server itself.
+            std.posix.kill(-pid, sig) catch std.posix.kill(pid, sig) catch {};
+        }
     }
 
     /// Queues the outgoing message for stdin's writer. A server that stops

@@ -53,6 +53,7 @@ import { onlySessionId, saveAsOlderFx, savedSession, savedText, sessionDir } fro
 import { PtySession } from "./pty-session";
 import { startFakeIssuer } from "./fx-login-fakes";
 import { startRemoteSetupFixture } from "./remote-setup-fixture";
+import { createConfiguredProviderFixture } from "./fixtures/chat-completions";
 import {
   codexBreakdownBody,
   codexProfileBody,
@@ -79,6 +80,23 @@ const NO_GATEWAY_AUTH = {
   AI_GATEWAY_API_KEY: undefined,
   VERCEL_OIDC_TOKEN: undefined,
 };
+
+test.skipIf(process.platform !== "win32")("Windows fx.exe completes a noninteractive request through a configured provider", async () => {
+  const fixture = createConfiguredProviderFixture(undefined);
+  try {
+    const result = await runFx(
+      ["ask", "--no-save", "--provider", "local", "--model", "local-model", "Say hello"],
+      { cwd: fixture.workspace, env: fixture.env, timeoutMs: 30_000 },
+    );
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("local reply");
+    expect(result.stderr).toBe("");
+    expect(fixture.requests.map((request) => request.path)).toEqual(["/v1/chat/completions"]);
+  } finally {
+    fixture.close();
+  }
+}, 60_000);
 
 /** Keeps an fx login sign-out that an earlier logout or stopped login left at `issuerUrl`, as `pending_revocation.zig` writes it. Returns the record's path and text. */
 function writeKeptFxLoginSignOut(home: string, issuerUrl: string): { path: string; text: string } {

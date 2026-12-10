@@ -36,7 +36,7 @@ pub const signal_exit_base = 128;
 /// would, and does not return. It runs on the closer thread, after the save,
 /// and is a signal handler too, so a host whose closer cannot start installs
 /// it directly.
-pub const Finish = std.posix.Sigaction.handler_fn;
+pub const Finish = *const fn (std.posix.SIG) callconv(.c) void;
 
 /// Who ends fx: `open` until one claims it, then the close signal the
 /// handler took, or `exit_claimed` once the host's own exit came first.
